@@ -372,7 +372,8 @@ textarea {
 }
 
 .sheet.expanded {
-  max-height: calc(100dvh - var(--safe-top) - 72px);
+  /* 펼쳐도 위쪽 검색창·노선 칩(상단 ~102px) 아래에서 멈춘다 (겹치면 칩이 역 이름과 시트 손잡이를 가린다) */
+  max-height: calc(100dvh - var(--safe-top) - 112px);
 }
 
 .sheet-handle {

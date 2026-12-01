@@ -611,9 +611,10 @@ function buildLayout(station: Station): StationLayout {
         }
         for (const h of upper.holes) if (rectsOverlap(h, hole) || route.some((q, i) => i > 0 && rectsOverlap(segmentRect(route[i - 1], q, 2.5), h))) cost += 200
         for (const h of lower.holes) if (rectsOverlap(h, segmentRect(l0, s0, 2.2))) cost += 200
-        // 길 안내는 개찰구 줄 가운데를 지나므로 그 앞뒤를 막으면 안 된다
+        // 길 안내는 개찰구 줄 가운데를 지나고(출구를 안 고르면) 대합실 끝에서 출발하므로 그 자리를 막으면 안 된다
         for (const C of upper.concourses)
-          for (const sg of [1, -1]) if (rectsOverlap(hole, { c: rectPoint(C.rect, sg * C.gate, 0), u: C.u, hl: 3, hw: 3 })) cost += 250
+          for (const sg of [1, -1])
+            for (const at of [C.gate, C.rect.hl - 1]) if (rectsOverlap(hole, { c: rectPoint(C.rect, sg * at, 0), u: C.u, hl: 3, hw: 3 })) cost += 250
         if (!best || cost < best.cost) best = { l0, s0, s1, l1, route, hole, cost, u0 }
       }
     const { l0, s0, s1, l1, route, hole, u0 } = best!
@@ -651,7 +652,20 @@ function buildLayout(station: Station): StationLayout {
         if (rectsOverlap(seg, o === own ? shrink(o.paid, 2.5, 0.5) : shrink(o.paid, 0.5, 0.5))) n++
       }
       for (const h of floorMap.get(yc)?.holes ?? []) if (rectsOverlap(seg, h)) n++
+      // 엘리베이터 자리는 사실상 지나갈 수 없다 (출구 계단이 그 위에 내려앉지 않게)
+      for (const b of floorMap.get(yc)?.blocks ?? []) if (rectsOverlap(seg, b)) n += 5
       return n * 80
+    }
+    /** 출구 계단 아래 끝 (아래 배치 규칙과 같게) */
+    const stairFoot = (g0: P2, first: P2, yc: number): P2 | null => {
+      const run = Math.abs(yc) * 1.5
+      const dx = first[0] - g0[0]
+      const dz = first[1] - g0[1]
+      const dd = Math.hypot(dx, dz)
+      if (dd < 0.1) return null
+      const d: P2 = [dx / dd, dz / dd]
+      const gg: P2 = dd < run + 4 ? [first[0] - d[0] * (run + 4), first[1] - d[1] * (run + 4)] : g0
+      return [gg[0] + d[0] * run, gg[1] + d[1] * run]
     }
     let best: { c: Concourse; route: P2[]; cost: number } | null = null
     for (const c of allConcourses) {
@@ -672,6 +686,9 @@ function buildLayout(station: Station): StationLayout {
         for (const route of routes) {
           let cost = Math.abs(yc) * 0.4
           for (let i = 1; i < route.length; i++) cost += dist2(route[i - 1], route[i]) + crossCost(yc, c, route[i - 1], route[i])
+          // 출구가 가까우면 계단을 뒤로 물려 아래 끝이 통로 첫 지점 바로 앞에 놓이므로 그 자리도 따진다
+          const foot = stairFoot(g, route[1], yc)
+          if (foot) cost += crossCost(yc, c, foot, route[1])
           if (!best || cost < best.cost) best = { c, route, cost }
         }
       }
@@ -1001,14 +1018,14 @@ export function boardingPath(layout: StationLayout, exitRef: string | null, dirK
     icon: m.y < cy ? 'down' : 'up',
     text:
       (m.type === 'side'
-        ? `상대식 승강장이라 방향마다 계단이 따로 있어요. '${d.label}' 표시 ${stairWord(s)}로 ${m.levelName} 승강장까지 ${vertWord(cy, m.y)}기`
-        : `${stairWord(s)}로 ${m.levelName} 승강장${m.formMeasured ? '(섬식, 양방향 공용)' : ''}까지 ${vertWord(cy, m.y)}기`) + otherEscText(m, d.dir.key),
+        ? `상대식 승강장이라 방향마다 계단이 따로 있어요. '${d.label}' 표시 ${stairWord(s)}으로 ${m.levelName} 승강장까지 ${vertWord(cy, m.y)}기`
+        : `${stairWord(s)}으로 ${m.levelName} 승강장${m.formMeasured ? '(섬식, 양방향 공용)' : ''}까지 ${vertWord(cy, m.y)}기`) + otherEscText(m, d.dir.key),
     points: [s.entry, ...stairPts(s), s.foot],
   })
   const near = s.near[d.dir.key]
   steps.push({
     icon: 'board',
-    text: `${d.label} 열차 탑승 (${d.trackSide === 1 ? '오른쪽' : '왼쪽'} 선로)${near ? ` · 내린 곳은 ${near} 부근` : ''}`,
+    text: `${d.label} 열차 탑승 (${d.trackSide === 1 ? '오른쪽' : '왼쪽'} 선로)${near ? ` · ${s.kind === 'escalator' ? '에스컬레이터' : '계단'}에서 내리면 ${near} 부근` : ''}`,
     points: [s.foot, boardPoint(m, d, s)],
   })
   const floors = [...new Set([ex?.floorY ?? cy, cy, ...(r.connector ? [r.connector.lowerY, r.connector.upperY] : [])])]
@@ -1040,7 +1057,7 @@ export function transferPath(layout: StationLayout, fromLine: string, toDirKey: 
   const steps: Step[] = [
     {
       icon: ac > a.y ? 'up' : 'down',
-      text: `${a.line.name} 승강장에서 ${nearText(a, sa)}${stairWord(sa)}로 ${levelName(ac)} 대합실까지 ${vertWord(a.y, ac)}기`,
+      text: `${a.line.name} 승강장에서 ${nearText(a, sa)}${stairWord(sa)}으로 ${levelName(ac)} 대합실까지 ${vertWord(a.y, ac)}기`,
       points: [sa.foot, ...rev(stairPts(sa)), sa.entry],
     },
     {
@@ -1052,12 +1069,12 @@ export function transferPath(layout: StationLayout, fromLine: string, toDirKey: 
     },
     {
       icon: b.y < bc ? 'down' : 'up',
-      text: `${stairWord(sb)}로 ${b.levelName} ${b.line.name} 승강장까지 ${vertWord(bc, b.y)}기${otherEscText(b, d.dir.key)}`,
+      text: `${stairWord(sb)}으로 ${b.levelName} ${b.line.name} 승강장까지 ${vertWord(bc, b.y)}기${otherEscText(b, d.dir.key)}`,
       points: [sb.entry, ...stairPts(sb), sb.foot],
     },
     {
       icon: 'board',
-      text: `${d.label} 열차 탑승 (${d.trackSide === 1 ? '오른쪽' : '왼쪽'} 선로)${sb.near[d.dir.key] ? ` · 내린 곳은 ${sb.near[d.dir.key]} 부근` : ''}`,
+      text: `${d.label} 열차 탑승 (${d.trackSide === 1 ? '오른쪽' : '왼쪽'} 선로)${sb.near[d.dir.key] ? ` · ${sb.kind === 'escalator' ? '에스컬레이터' : '계단'}에서 내리면 ${sb.near[d.dir.key]} 부근` : ''}`,
       points: [sb.foot, boardPoint(b, d, sb)],
     },
   ]
@@ -1082,7 +1099,7 @@ export function exitPath(layout: StationLayout, fromLine: string, exitRef: strin
   const steps: Step[] = [
     {
       icon: cy > m.y ? 'up' : 'down',
-      text: `하차 후 ${nearText(m, s)}${stairWord(s)}로 ${levelName(cy)} 대합실까지 ${vertWord(m.y, cy)}기`,
+      text: `하차 후 ${nearText(m, s)}${stairWord(s)}으로 ${levelName(cy)} 대합실까지 ${vertWord(m.y, cy)}기`,
       points: [s.foot, ...rev(stairPts(s)), s.entry],
     },
     {

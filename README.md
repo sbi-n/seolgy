@@ -75,6 +75,7 @@ echo "VITE_SEOUL_API_KEY=발급받은키" > .env.local && npm run dev
 | 지하/지상/고가 구분 | OSM 선로 `tunnel`·`bridge`·`layer` | 일부 `scripts/lines.mjs`의 `STRUCTURE_OVERRIDES`로 보정 |
 | 정차 순서 | `scripts/lines.mjs` (OSM 경로와 대조) | |
 | 승강장 층·형식(섬식/상대식)·깊이 | [서울교통공사 역사심도 정보](https://data.seoul.go.kr/dataList/OA-13305/F/1/datasetView.do) (공공누리 1유형) | 실측, 1~8호선 277개 승강장. 그 외 노선은 추정 |
+| 승강장 에스컬레이터 위치(칸-문 번호) | [서울교통공사 에스컬레이터 설치현황](https://data.seoul.go.kr/dataList/OA-22486/F/1/datasetView.do) (공공누리 1유형) | 실측, 1~8호선 82개 승강장. 위치를 칸-문 번호로 안내하고 계단 배치에 반영 |
 | 환승 거리·소요시간 | [서울교통공사 환승역거리 소요시간](https://data.seoul.go.kr/dataList/OA-13290/F/1/datasetView.do) (공공누리 1유형) | 실측, 1~8호선이 포함된 환승 140건. 길찾기와 3D 환승 안내의 거리·시간에 사용 |
 | 계단·대합실·개찰구 배치, 층 깊이, 통로 모양 | 일반적인 역 구조로 생성한 **모식도** | 실제와 다를 수 있음 (역사 내부 도면은 공개 데이터가 없음) |
 | 도착 시간·소요 시간 | 노선별 배차 간격과 역간 거리로 추정 | 시간표·급행·지연 미반영 |
@@ -84,7 +85,7 @@ echo "VITE_SEOUL_API_KEY=발급받은키" > .env.local && npm run dev
 ## 데이터 다시 만들기
 
 ```bash
-npm run data        # OSM·서울교통공사(환승거리·역사심도) 데이터를 받아(.osm-cache) src/data/network.json 생성
+npm run data        # OSM·서울교통공사(환승거리·역사심도·에스컬레이터) 데이터를 받아(.osm-cache) src/data/network.json 생성
 npm run data:build  # 받아 둔 .osm-cache로 다시 생성만
 ```
 
@@ -96,7 +97,8 @@ npm run data:build  # 받아 둔 .osm-cache로 다시 생성만
 scripts/
   lines.mjs            노선 정의(정차 순서, 색, 배차, 속도), 보정 목록
   fetch-osm.mjs        Overpass API로 원본 받기
-  fetch-seoulmetro.mjs 서울교통공사 환승거리·역사심도 CSV 받기
+  fetch-seoulmetro.mjs 서울교통공사 환승거리·역사심도·에스컬레이터 받기
+  xlsx.mjs             의존성 없는 최소 xlsx 읽기
   build-network.mjs    원본 -> src/data/network.json
 src/
   data/network.ts      데이터 타입과 조회
