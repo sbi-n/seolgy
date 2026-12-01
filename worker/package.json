@@ -1,5 +1,5 @@
 {
-  "name": "seolgy-realtime",
+  "name": "seolgy-worker",
   "private": true,
   "type": "module",
   "scripts": {

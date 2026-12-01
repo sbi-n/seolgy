@@ -1,7 +1,7 @@
 {
   // 서울시 실시간 지하철 도착정보 프록시 (Cloudflare Worker)
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "seolgy-realtime",
+  "name": "seolgy",
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
   "vars": {

@@ -48,7 +48,7 @@ gh release create v0.1.0 --generate-notes
 4. Actions → **Deploy realtime proxy (Cloudflare Worker)** 실행 (이후엔 `worker/` 변경 시 자동 배포)
 5. 실행 요약에 나온 Worker 주소를 저장소 **Variables**의 `REALTIME_URL`로 등록
    ```bash
-   gh variable set REALTIME_URL -R sbi-n/seolgy --body "https://seolgy-realtime.<하위도메인>.workers.dev"
+   gh variable set REALTIME_URL -R sbi-n/seolgy --body "https://seolgy.<하위도메인>.workers.dev"
    ```
 6. 릴리스를 게시하면 실시간 정보가 켜진 상태로 Pages에 배포됩니다.
 
