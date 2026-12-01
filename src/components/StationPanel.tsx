@@ -1,0 +1,130 @@
+import { useMemo } from 'react'
+import { getLine, getStation, lineOrder } from '../data/network'
+import { estimateArrivals, formatArrival, formatAway } from '../lib/arrivals'
+import { useNow, useRealtime } from '../lib/hooks'
+import { matchRealtime, type RealtimeItem } from '../lib/realtime'
+import { directionLabel, directionsAt, terminalLabel, type Direction } from '../lib/topology'
+import { Icon, LineBadge } from './ui'
+
+/** 방향 하나의 다음 열차 2대 (실시간 키가 있으면 실시간 우선) */
+export function ArrivalCell({ dir, now, realtime }: { dir: Direction; now: Date; realtime: RealtimeItem[] | null }) {
+  const rt = realtime ? matchRealtime(realtime, dir) : []
+  if (rt.length) {
+    return (
+      <span className="arr">
+        {rt.slice(0, 2).map((r, i) => {
+          const secs = r.seconds != null ? Math.max(0, r.seconds - (now.getTime() - r.receivedAt) / 1000) : null
+          return (
+            <span key={i} className={i === 0 ? 'arr-1' : 'arr-2'}>
+              {secs != null ? (secs < 45 ? '곧 도착' : `${Math.round(secs / 60)}분 후`) : r.message}
+              {i === 0 && <em className="live">실시간</em>}
+            </span>
+          )
+        })}
+      </span>
+    )
+  }
+  const est = estimateArrivals(dir, now, 2)
+  if (!est) return <span className="arr muted">운행 종료</span>
+  return (
+    <span className="arr">
+      <span className="arr-1">
+        {formatArrival(est[0])}
+        <em>{formatAway(est[0])}</em>
+      </span>
+      {est[1] && <span className="arr-2">다음 {formatArrival(est[1])}</span>}
+    </span>
+  )
+}
+
+interface Props {
+  stationId: string
+  onClose: () => void
+  onOpen3D: () => void
+  onSetFrom: () => void
+  onSetTo: () => void
+}
+
+export default function StationPanel({ stationId, onClose, onOpen3D, onSetFrom, onSetTo }: Props) {
+  const s = getStation(stationId)
+  const now = useNow(15_000)
+  const realtime = useRealtime(stationId)
+  const byLine = useMemo(() => {
+    const ids = [...new Set(s.platforms.map((p) => p.line))].sort((a, b) => (lineOrder.get(a) ?? 0) - (lineOrder.get(b) ?? 0))
+    return ids.map((id) => ({ id, dirs: directionsAt(s.id, id) }))
+  }, [s])
+  const elevatorExits = s.exits.filter((e) => e.elevator).length
+  return (
+    <div className="panel">
+      <header className="panel-head">
+        <div>
+          <h2>
+            {s.name}
+            {s.qualifier && <span className="muted"> ({s.qualifier})</span>}
+          </h2>
+          <p className="sub">{[s.sub, s.en].filter(Boolean).join(' · ') || ' '}</p>
+        </div>
+        <button className="icon-btn" onClick={onClose} aria-label="닫기">
+          <Icon name="close" />
+        </button>
+      </header>
+      <div className="actions">
+        <button className="btn primary" onClick={onOpen3D}>
+          <Icon name="cube" size={18} />
+          3D 역 구조
+        </button>
+        <button className="btn" onClick={onSetFrom}>
+          출발
+        </button>
+        <button className="btn" onClick={onSetTo}>
+          도착
+        </button>
+      </div>
+      <h3 className="section-title">
+        <Icon name="clock" size={16} /> {realtime ? '실시간 도착 정보' : '예상 도착 시간'}
+      </h3>
+      <ul className="arrivals">
+        {byLine.map(({ id, dirs }) => (
+          <li key={id} className="arr-line">
+            <div className="arr-line-head">
+              <LineBadge id={id} />
+              <span>{getLine(id).name}</span>
+            </div>
+            <ul>
+              {dirs.map((d) => (
+                <li key={d.key} className="arr-row">
+                  <span className="arr-dir">
+                    {directionLabel(d)}
+                    {terminalLabel(d) && <small>{terminalLabel(d)}</small>}
+                  </span>
+                  <ArrivalCell dir={d} now={now} realtime={realtime} />
+                </li>
+              ))}
+            </ul>
+          </li>
+        ))}
+      </ul>
+      <p className="note">
+        {realtime ? '실시간 정보가 없는 노선은 배차 간격 기준 추정치입니다.' : '배차 간격과 역간 거리로 계산한 추정치입니다. 실제 시간표와 다를 수 있습니다.'}
+      </p>
+      <h3 className="section-title">출구</h3>
+      {s.exits.length > 0 ? (
+        <>
+          <div className="exit-chips">
+            {s.exits.map((e) => (
+              <span key={e.ref} className="chip static">
+                {e.ref}
+                {e.elevator && <span className="ev">♿</span>}
+              </span>
+            ))}
+          </div>
+          <p className="note">
+            출구 {s.exits.length}개{elevatorExits > 0 ? ` · 휠체어 접근 가능 표시 ${elevatorExits}개` : ''}
+          </p>
+        </>
+      ) : (
+        <p className="note">등록된 출구 정보가 없습니다.</p>
+      )}
+    </div>
+  )
+}
