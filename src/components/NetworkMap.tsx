@@ -188,7 +188,24 @@ function StationPoints({ selected, routeSet, lineSet }: { selected: string | nul
 // ---------- 라벨 (2D 캔버스 오버레이, 겹침 회피) ----------
 const FONT = '"Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif'
 
-function LabelPainter({ canvasRef, order, selected, focusSet, forced }: { canvasRef: RefObject<HTMLCanvasElement | null>; order: Station[]; selected: string | null; focusSet: Set<string> | null; forced: Set<string> }) {
+/** 지금 화면에 그려진 역 이름 상자 (화면 px). 이름을 눌러도 역이 선택되게 Picker가 쓴다 */
+type LabelBox = { id: string; r: [number, number, number, number] }
+
+function LabelPainter({
+  canvasRef,
+  boxesRef,
+  order,
+  selected,
+  focusSet,
+  forced,
+}: {
+  canvasRef: RefObject<HTMLCanvasElement | null>
+  boxesRef: RefObject<LabelBox[]>
+  order: Station[]
+  selected: string | null
+  focusSet: Set<string> | null
+  forced: Set<string>
+}) {
   const last = useRef('')
   const widths = useRef(new Map<string, number>())
   const v = useMemo(() => new THREE.Vector3(), [])
@@ -252,6 +269,8 @@ function LabelPainter({ canvasRef, order, selected, focusSet, forced }: { canvas
     }
     ctx.textBaseline = 'middle'
     ctx.lineJoin = 'round'
+    const drawnBoxes: LabelBox[] = []
+    boxesRef.current = drawnBoxes
     let drawn = 0
     for (const s of order) {
       const p = screen.get(s.id)
@@ -284,6 +303,7 @@ function LabelPainter({ canvasRef, order, selected, focusSet, forced }: { canvas
         if (r[0] < 0 || r[2] > size.width || r[1] < 0 || r[3] > size.height) continue
         if (!force && hit(...r)) continue
         put(r)
+        drawnBoxes.push({ id: s.id, r })
         ctx.lineWidth = 3.5
         ctx.strokeStyle = 'rgba(255,255,255,0.95)'
         ctx.strokeText(s.name, x, y)
@@ -299,33 +319,24 @@ function LabelPainter({ canvasRef, order, selected, focusSet, forced }: { canvas
 }
 
 // ---------- 탭으로 역 선택 ----------
-function Picker({ onSelect }: { onSelect: (id: string | null) => void }) {
-  const { gl, camera, size } = useThree()
+function Picker({ onSelect, boxesRef }: { onSelect: (id: string | null) => void; boxesRef: RefObject<LabelBox[]> }) {
+  const gl = useThree((s) => s.gl)
+  const get = useThree((s) => s.get)
   const cb = useRef(onSelect)
   useEffect(() => {
     cb.current = onSelect
   }, [onSelect])
   useEffect(() => {
     const el = gl.domElement
-    let down: { x: number; y: number; t: number; n: number } | null = null
-    let pointers = 0
+    // 손가락(포인터)별로 따로 추적한다. 한 번 놓친 pointerup 때문에 이후 탭이 계속 무시되지 않게, 떼는 이벤트는 window에서 받는다
+    const active = new Map<number, { x: number; y: number; t: number; moved: number }>()
+    let multi = false
     const v = new THREE.Vector3()
-    const onDown = (e: PointerEvent) => {
-      pointers++
-      down = pointers === 1 ? { x: e.clientX, y: e.clientY, t: performance.now(), n: pointers } : null
-    }
-    const onUp = (e: PointerEvent) => {
-      pointers = Math.max(0, pointers - 1)
-      if (!down) return
-      const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y)
-      const dt = performance.now() - down.t
-      down = null
-      if (moved > 8 || dt > 600) return
-      const rect = el.getBoundingClientRect()
-      const mx = e.clientX - rect.left
-      const my = e.clientY - rect.top
+    const pick = (mx: number, my: number, touch: boolean) => {
+      const { camera, size } = get()
+      camera.updateMatrixWorld()
       let best: string | null = null
-      let bd = e.pointerType === 'touch' ? 26 : 16
+      let bd = touch ? 26 : 16
       for (const s of stations) {
         const [x, z] = pos.get(s.id)!
         v.set(x, 0, z).project(camera)
@@ -338,21 +349,55 @@ function Picker({ onSelect }: { onSelect: (id: string | null) => void }) {
           best = s.id
         }
       }
-      cb.current(best)
+      // 역 이름을 눌러도 선택. 점을 바로 누른 경우(8px 이내)가 이름보다 우선
+      const pad = touch ? 6 : 2
+      for (const { id, r } of boxesRef.current ?? []) {
+        const d = Math.hypot(Math.max(r[0] - mx, 0, mx - r[2]), Math.max(r[1] - my, 0, my - r[3]))
+        if (d <= pad && d + 8 < bd) {
+          bd = d + 8
+          best = id
+        }
+      }
+      return best
     }
-    const onCancel = () => {
-      pointers = Math.max(0, pointers - 1)
-      down = null
+    const onDown = (e: PointerEvent) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return
+      if (active.size) multi = true
+      active.set(e.pointerId, { x: e.clientX, y: e.clientY, t: e.timeStamp, moved: 0 })
     }
+    const onMove = (e: PointerEvent) => {
+      const d = active.get(e.pointerId)
+      if (d) d.moved = Math.max(d.moved, Math.hypot(e.clientX - d.x, e.clientY - d.y))
+    }
+    const end = (e: PointerEvent, canTap: boolean) => {
+      const d = active.get(e.pointerId)
+      if (!d) return
+      active.delete(e.pointerId)
+      const wasMulti = multi
+      if (!active.size) multi = false
+      if (!canTap || wasMulti) return
+      const touch = e.pointerType !== 'mouse'
+      const moved = Math.max(d.moved, Math.hypot(e.clientX - d.x, e.clientY - d.y))
+      // 손가락은 떼는 순간 조금 밀리므로 여유를 둔다. 시간은 이벤트 발생 시각으로 재서 화면이 바쁠 때 처리 지연으로 탭이 버려지지 않게 한다
+      if (moved > (touch ? 14 : 6) || e.timeStamp - d.t > 1000) return
+      // 누르는 사이 시트 등이 그 자리를 덮었으면 지도 탭이 아니다
+      if (document.elementFromPoint(e.clientX, e.clientY) !== el) return
+      const rect = el.getBoundingClientRect()
+      cb.current(pick(e.clientX - rect.left, e.clientY - rect.top, touch))
+    }
+    const onUp = (e: PointerEvent) => end(e, true)
+    const onCancel = (e: PointerEvent) => end(e, false)
     el.addEventListener('pointerdown', onDown)
-    el.addEventListener('pointerup', onUp)
-    el.addEventListener('pointercancel', onCancel)
+    window.addEventListener('pointermove', onMove, true)
+    window.addEventListener('pointerup', onUp, true)
+    window.addEventListener('pointercancel', onCancel, true)
     return () => {
       el.removeEventListener('pointerdown', onDown)
-      el.removeEventListener('pointerup', onUp)
-      el.removeEventListener('pointercancel', onCancel)
+      window.removeEventListener('pointermove', onMove, true)
+      window.removeEventListener('pointerup', onUp, true)
+      window.removeEventListener('pointercancel', onCancel, true)
     }
-  }, [gl, camera, size])
+  }, [gl, get, boxesRef])
   return null
 }
 
@@ -447,6 +492,7 @@ function RouteOverlay({ route }: { route: Route }) {
 
 export default function NetworkMap({ selected, route, highlightLine, fly, insets, onSelect }: Props) {
   const labelRef = useRef<HTMLCanvasElement>(null)
+  const labelBoxes = useRef<LabelBox[]>([])
   const routeSet = useMemo(() => (route ? new Set(route.legs.flatMap((l) => l.stations)) : null), [route])
   const lineSet = useMemo(() => {
     if (!highlightLine) return null
@@ -516,8 +562,8 @@ export default function NetworkMap({ selected, route, highlightLine, fly, insets
         })}
         {route && <RouteOverlay route={route} />}
         <StationPoints selected={selected} routeSet={routeSet} lineSet={lineSet} />
-        <LabelPainter canvasRef={labelRef} order={order} selected={selected} focusSet={focusSet} forced={forced} />
-        <Picker onSelect={onSelect} />
+        <LabelPainter canvasRef={labelRef} boxesRef={labelBoxes} order={order} selected={selected} focusSet={focusSet} forced={forced} />
+        <Picker onSelect={onSelect} boxesRef={labelBoxes} />
         <ViewOffset insets={insets} />
         <Flyer fly={fly} fit={fit} insets={insets} />
       </Canvas>
