@@ -59,6 +59,33 @@ ol {
   padding: 0;
 }
 
+/* 지도·3D를 드래그하거나 길게 누를 때 글자/화면이 파랗게 선택되지 않게 (입력칸은 예외) */
+html,
+body {
+  -webkit-tap-highlight-color: transparent;
+}
+
+.app,
+.station-view {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+canvas {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  outline: none;
+}
+
+input,
+textarea {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+
 .muted {
   color: var(--muted);
   font-weight: 400;
