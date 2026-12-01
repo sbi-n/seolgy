@@ -8,7 +8,7 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
-    "data:fetch": "node scripts/fetch-osm.mjs .osm-cache && node scripts/fetch-transfers.mjs .osm-cache",
+    "data:fetch": "node scripts/fetch-osm.mjs .osm-cache && node scripts/fetch-seoulmetro.mjs .osm-cache",
     "data:build": "node scripts/build-network.mjs .osm-cache src/data/network.json",
     "data": "npm run data:fetch && npm run data:build"
   },

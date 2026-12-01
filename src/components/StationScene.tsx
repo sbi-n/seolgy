@@ -692,6 +692,8 @@ function useAnchors({ layout, path, focus, activeExit, activeDir, activeStep, on
         node: wrap(
           <div className="tag line-tag" style={{ ['--c' as string]: m.line.color }}>
             <b>{m.line.name}</b> {m.levelName}
+            {m.formMeasured && ` · ${m.type === 'side' ? '상대식' : '섬식'}`}
+            {m.depthM != null && (m.depthM >= 0 ? ` · 깊이 ${Math.round(m.depthM)}m` : ` · 높이 ${Math.round(-m.depthM)}m`)}
           </div>,
           dim,
         ),

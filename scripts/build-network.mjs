@@ -4,7 +4,7 @@
 import { existsSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { LINES, SAME_STATION, SEPARATE_STATIONS, WALK_LINKS, NAME_ALIASES, FALLBACK_COORDS, SUB_NAMES, STRUCTURE_OVERRIDES } from './lines.mjs'
+import { LINES, SAME_STATION, SEPARATE_STATIONS, WALK_LINKS, NAME_ALIASES, FALLBACK_COORDS, SUB_NAMES, STRUCTURE_OVERRIDES, DEPTH_NAME_FIX } from './lines.mjs'
 
 const [, , osmDir, outFile] = process.argv
 if (!osmDir || !outFile) {
@@ -20,6 +20,28 @@ const stationEls = [...(await load('stations.json')), ...(await load('ktx.json')
 const entranceEls = await load('entrances.json')
 
 // ---------- 유틸 ----------
+/** 따옴표 필드를 지원하는 CSV 파서 */
+function parseCsv(text) {
+  const rows = []
+  let row = []
+  let field = ''
+  let q = false
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (q) {
+      if (c === '"') {
+        if (text[i + 1] === '"') { field += '"'; i++ } else q = false
+      } else field += c
+    } else if (c === '"') q = true
+    else if (c === ',') { row.push(field); field = '' }
+    else if (c === '\n' || c === '\r') {
+      if (c === '\r' && text[i + 1] === '\n') i++
+      row.push(field); rows.push(row); row = []; field = ''
+    } else field += c
+  }
+  if (field || row.length) { row.push(field); rows.push(row) }
+  return rows.filter((r) => r.length > 1)
+}
 const norm = (name) =>
   String(name)
     .replace(/\s*\(.*?\)\s*/g, '')
@@ -384,6 +406,36 @@ const walkLinks = WALK_LINKS.map(([a, b, min]) => {
   return ga && gb ? [ga.id, gb.id, min] : null
 }).filter(Boolean)
 
+// ---------- 역사 심도 (서울교통공사, 선택): 승강장 층·형식·깊이 ----------
+// depth.csv: 연번,호선,역명,층수(B2|고가|지상),형식(섬식|상대식|섬식(복합)|단선),지반고,레일면고,선로기준정거장깊이,정거장깊이,비고
+const depthFile = path.join(osmDir, 'depth.csv')
+if (existsSync(depthFile)) {
+  let matched = 0
+  const rowsD = parseCsv(await readFile(depthFile, 'utf8')).slice(1)
+  for (const r of rowsD) {
+    const [, line, rawName, floorStr, formStr, , , , depthStr] = r
+    const name = DEPTH_NAME_FIX[`${line.trim()}|${rawName.trim()}`] ?? rawName.trim()
+    const keys = keysFor(aliasTo.get(name) ?? name)
+    keys.add(norm(name))
+    let hit = null
+    for (const st of stations)
+      for (const p of st.platforms)
+        if (p.line === line.trim() && (keys.has(norm(st.name)) || (p.localName && keys.has(norm(p.localName))))) hit = p
+    if (!hit) { warnings.push(`심도 매칭 실패: ${line}호선 ${name}`); continue }
+    matched++
+    const f = floorStr.trim()
+    if (/^B\d+$/.test(f)) {
+      hit.structure = 'underground'
+      hit.floor = Number(f.slice(1))
+    } else if (f === '고가') hit.structure = 'elevated'
+    else if (f === '지상') hit.structure = 'ground'
+    hit.form = formStr.startsWith('섬식') ? 'island' : 'side'
+    const dm = Number(depthStr)
+    if (Number.isFinite(dm)) hit.depth = Math.round(dm * 10) / 10
+  }
+  console.log(`depth: ${matched}/${rowsD.length} 승강장 매칭`)
+}
+
 // ---------- 실측 환승거리 (서울교통공사, 선택) ----------
 // transfers.csv: 연번,호선,환승역명,환승노선,환승거리(m),환승소요시간(mm:ss)
 const TRANSFER_LINE = {
@@ -394,7 +446,7 @@ const TRANSFER_LINE = {
 const transfers = []
 const transfersFile = path.join(osmDir, 'transfers.csv')
 if (existsSync(transfersFile)) {
-  const rowsT = (await readFile(transfersFile, 'utf8')).trim().split(/\r?\n/).slice(1).map((l) => l.split(','))
+  const rowsT = parseCsv(await readFile(transfersFile, 'utf8')).slice(1)
   const seen = new Map()
   let skipped = 0
   for (const [, from, stName, toName, meters, time] of rowsT) {
@@ -419,7 +471,7 @@ if (existsSync(transfersFile)) {
 
 const out = {
   generatedAt: new Date().toISOString(),
-  attribution: '© OpenStreetMap contributors (ODbL) · 환승거리: 서울교통공사(공공누리 1유형)',
+  attribution: '© OpenStreetMap contributors (ODbL) · 환승거리·역사심도: 서울교통공사(공공누리 1유형)',
   lines,
   stations,
   walkLinks,

@@ -15,6 +15,12 @@ export interface Platform {
   /** OSM layer 값 (작을수록 깊음) */
   layer?: number
   code?: string
+  /** 서울교통공사 역사심도: 승강장 형식 */
+  form?: 'island' | 'side'
+  /** 서울교통공사 역사심도: 지하 층 (B2 -> 2) */
+  floor?: number
+  /** 서울교통공사 역사심도: 승강장 깊이(m, 고가는 음수 = 높이) */
+  depth?: number
 }
 
 export interface Exit {
