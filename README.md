@@ -38,8 +38,9 @@ gh release create v0.1.0 --generate-notes
 
 1. [서울 열린데이터광장](https://data.seoul.go.kr)에서 **실시간 지하철 인증키** 발급
 2. Cloudflare 계정에서 Workers 화면을 한 번 열어 `workers.dev` 하위 도메인을 만들고,
-   **Account ID**와 **API 토큰**(템플릿: *Edit Cloudflare Workers*) 준비
-3. GitHub 저장소 시크릿 등록: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `SEOUL_API_KEY`
+   **API 토큰**(템플릿: *Edit Cloudflare Workers*) 발급
+3. GitHub 저장소 시크릿 등록: `CLOUDFLARE_API_TOKEN`, `SEOUL_API_KEY`
+   (토큰이 여러 계정에 걸쳐 있을 때만 `CLOUDFLARE_ACCOUNT_ID`도 등록)
    ```bash
    # 값을 클립보드에 복사한 뒤 (값이 셸 기록에 남지 않음)
    gh secret set CLOUDFLARE_API_TOKEN -R sbi-n/seolgy --body "$(pbpaste)"
