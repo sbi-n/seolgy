@@ -436,6 +436,47 @@ if (existsSync(depthFile)) {
   console.log(`depth: ${matched}/${rowsD.length} 승강장 매칭`)
 }
 
+// ---------- 승강장 에스컬레이터 위치 (서울교통공사 에스컬레이터 설치현황, 선택) ----------
+// 설치위치가 '교대 방면 7-2' 꼴인 것만 쓴다: 그 방면 열차의 7번째 칸 2번째 문 근처 (칸 번호는 진행 방향 맨 앞이 1).
+// 운행구간(B2-B3)에 승강장 층이 들어 있어야 승강장 에스컬레이터로 본다
+const escFile = path.join(osmDir, 'escalators.csv')
+if (existsSync(escFile)) {
+  const rowsE = parseCsv(await readFile(escFile, 'utf8'))
+  const head = rowsE[0]
+  const col = (prefix) => head.findIndex((h) => h.startsWith(prefix))
+  const [cLine, cName, cLoc, cSeg] = [col('호선'), col('역명'), col('설치위치'), col('운행구간')]
+  let used = 0
+  let unmatched = 0
+  for (const r of rowsE.slice(1)) {
+    const m = /^(.+?)\s*방면\s*(\d+)\s*-\s*(\d+)/.exec(r[cLoc] ?? '')
+    const lineM = /^(\d)/.exec(r[cLine] ?? '')
+    if (!m || !lineM) continue
+    const line = lineM[1]
+    const raw = r[cName].replace(/\(\d\)$/, '').trim()
+    const name = DEPTH_NAME_FIX[`${line}|${raw}`] ?? raw
+    const keys = keysFor(aliasTo.get(name) ?? name)
+    keys.add(norm(name))
+    let hit = null
+    for (const st of stations)
+      for (const p of st.platforms)
+        if (p.line === line && (keys.has(norm(st.name)) || (p.localName && keys.has(norm(p.localName))))) hit = p
+    if (!hit) {
+      unmatched++
+      warnings.push(`에스컬레이터 매칭 실패: ${line}호선 ${raw}`)
+      continue
+    }
+    const floors = (r[cSeg] ?? '').match(/B\d+/g)?.map((f) => Number(f.slice(1))) ?? []
+    if (hit.floor && !floors.includes(hit.floor)) continue
+    const toward = m[1].trim()
+    const car = Number(m[2])
+    const door = Number(m[3])
+    hit.esc ??= []
+    if (!hit.esc.some(([t, c, d]) => t === toward && c === car && d === door)) hit.esc.push([toward, car, door])
+    used++
+  }
+  console.log(`escalators: 승강장 에스컬레이터 ${used}대 (매칭 실패 ${unmatched})`)
+}
+
 // ---------- 실측 환승거리 (서울교통공사, 선택) ----------
 // transfers.csv: 연번,호선,환승역명,환승노선,환승거리(m),환승소요시간(mm:ss)
 const TRANSFER_LINE = {
@@ -471,7 +512,7 @@ if (existsSync(transfersFile)) {
 
 const out = {
   generatedAt: new Date().toISOString(),
-  attribution: '© OpenStreetMap contributors (ODbL) · 환승거리·역사심도: 서울교통공사(공공누리 1유형)',
+  attribution: '© OpenStreetMap contributors (ODbL) · 환승거리·역사심도·에스컬레이터: 서울교통공사(공공누리 1유형)',
   lines,
   stations,
   walkLinks,

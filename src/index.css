@@ -128,7 +128,7 @@ textarea {
   top: calc(var(--safe-top) + 12px);
   left: 12px;
   right: 12px;
-  z-index: 20;
+  z-index: 30;
   max-width: 520px;
 }
 

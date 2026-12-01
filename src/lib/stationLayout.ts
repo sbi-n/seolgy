@@ -1,6 +1,7 @@
 // 역 구조 모식도 생성기
 //
 // 실측(OSM): 노선별 승강장 위치·선로 방향, 지하/지상/고가 구분, 출구 위치·번호
+// 실측(서울교통공사): 1~8호선 승강장 층·형식·깊이, 승강장 에스컬레이터 위치(칸-문 번호)
 // 생성(일반적인 역 구조 규칙): 층 깊이, 대합실, 개찰구, 계단, 통로
 //
 // 위상 규칙
@@ -8,10 +9,11 @@
 // - 출구 통로는 무료 구역에, 환승 통로·층간 연결 계단은 유료 구역에만 붙는다.
 // - 승강장 계단은 유료 구역 바닥의 개구부를 통해 승강장으로 내려간다(고가역은 올라간다).
 // - 길 안내 경로는 실제 바닥(격자) 위에서 A*로 찾으므로 개구부·엘리베이터를 가로지르지 않고 개찰구를 지난다.
-import { getLine, getStation, measuredTransfer, type Exit, type Line, type Platform, type Station } from '../data/network'
+import { getLine, getStation, measuredTransfer, nameOnLine, type Exit, type Line, type Platform, type Station } from '../data/network'
 import { localMeters } from './geo'
 import { NavGrid, inRect, nearestInRect, rectLocal, rectPoint, rectsOverlap, segmentRect, type ORect, type P2 } from './navgrid'
 import { directionsAt, directionLabel, type Direction } from './topology'
+import { trainSpec } from './trainSpec'
 
 export type V3 = [number, number, number]
 
@@ -41,6 +43,8 @@ export interface PStair extends Stair {
   foot: V3
   /** 승강장 기준 v 좌표 */
   side: number
+  /** 실측 위치에 놓인 계단이면 방향별 칸-문 번호 (방향 key -> '7-2') */
+  near: Record<string, string>
 }
 
 export interface Concourse {
@@ -86,6 +90,8 @@ export interface PlatformModel {
   depthM?: number
   /** 형식이 실측 데이터인지 */
   formMeasured: boolean
+  /** 실측 승강장 에스컬레이터 위치 (방향 key -> 칸-문 번호들, 그 방향 열차 기준) */
+  escAll: Record<string, string[]>
 }
 
 export interface ExitModel {
@@ -211,6 +217,20 @@ function buildLayout(station: Station): StationLayout {
   }
 
   // ---- 1단계: 승강장 기본 배치 (실측 위치·방향) ----
+  /**
+   * 승강장 계단 배치. 계단은 두 개(+v 쪽, -v 쪽)이고 둘 다 같은 방향으로 놓는다(나란히·거울 대칭).
+   * top: 계단의 위쪽(대합실 쪽) 끝이 승강장 축(u)의 어느 방향에 있는지
+   */
+  interface StairCfg {
+    shift: number
+    top: 1 | -1
+    /** 계단별(+v 쪽, -v 쪽) 축 방향 오프셋 (상대식에서 양쪽 계단 위치가 엇갈린 경우) */
+    off: [number, number]
+    /** 계단별 실측 칸-문 번호 (방향 key -> '7-2') */
+    near: [Record<string, string>, Record<string, string>]
+    /** 낮을수록 선호 (실측 위치가 일반 배치보다 우선) */
+    pref: number
+  }
   interface Place {
     p: Platform
     line: Line
@@ -225,8 +245,17 @@ function buildLayout(station: Station): StationLayout {
     kind: Stair['kind']
     sv: number
     width: number
-    /** 대합실 코어(개찰구·계단·엘리베이터)를 승강장 축 방향으로 옮긴 거리 */
-    shift: number
+    dirs: PlatformDir[]
+    /** 실측 에스컬레이터 위치에서 나온 계단 배치 후보 */
+    dataCfgs: StairCfg[]
+    escAll: Record<string, string[]>
+    /** 3단계에서 고른 배치 */
+    cfg: StairCfg
+  }
+  const sameName = (a: string, b: string) => {
+    const n = (x: string) => x.replace(/\(.*?\)/g, '').replace(/역$/, '').replace(/\s/g, '')
+    const [x, y] = [n(a), n(b)]
+    return x === y || (Math.min(x.length, y.length) >= 2 && (x.startsWith(y) || y.startsWith(x)))
   }
   const places: Place[] = plats.map(({ p, line }) => {
     const [mx, mz] = localMeters(station, p)
@@ -237,10 +266,72 @@ function buildLayout(station: Station): StationLayout {
     // 승강장 형식: 실측(서울교통공사)이 있으면 그대로, 없으면 고가는 상대식·나머지는 섬식으로 가정
     const type: 'island' | 'side' = p.form ?? (p.structure === 'elevated' ? 'side' : 'island')
     const dy = Math.abs(py - cy)
-    const esc = dy > 10
+    // 실측상 승강장 에스컬레이터가 있으면 얕아도 에스컬레이터로 그린다
+    const esc = dy > 10 || !!p.esc?.length
     const run = esc ? escalatorRun(dy) : dy * 1.5
     // 깊은데 짧은 승강장은 30° 에스컬레이터가 들어가도록 승강장을 늘린다
     const length = Math.max(Math.min(150, Math.max(28, line.cars * 20 * H)), esc ? run + 8 : 0)
+    const sv = type === 'island' ? 2.6 : 6.9
+    const dirs: PlatformDir[] = directionsAt(station.id, p.line).map((d) => {
+      const n = getStation(d.next)
+      const [nx, nz] = localMeters(station, n)
+      const dot = (nx - mx) * u[0] + (nz - mz) * u[1]
+      const travel: 1 | -1 = dot >= 0 ? 1 : -1
+      const trackSide = (travel * (line.side === 'right' ? 1 : -1)) as 1 | -1
+      return { dir: d, travel, trackSide, label: directionLabel(d) }
+    })
+
+    // 실측 에스컬레이터 위치(칸-문) -> 승강장 축 좌표. 열차는 승강장 가운데 서고 진행 방향 맨 앞 칸이 1번, 칸마다 문 4개
+    const trainLen = trainSpec(line, length).length
+    const cars = Math.max(1, line.cars)
+    const labelAt = (uu: number, d: PlatformDir) => {
+      const f = Math.min(0.9999, Math.max(0, (trainLen / 2 - d.travel * uu) / trainLen)) * cars
+      const car = Math.floor(f) + 1
+      return `${car}-${Math.min(4, Math.max(1, Math.floor((f - (car - 1)) * 4) + 1))}`
+    }
+    const pos: { u: number; side: 1 | -1 }[] = []
+    for (const [toward, car, door] of p.esc ?? []) {
+      const d = dirs.find((x) => sameName(toward, nameOnLine(getStation(x.dir.next), p.line)))
+      if (!d) continue
+      const f = Math.min(1, Math.max(0, (car - 1 + (door - 0.5) / 4) / cars))
+      pos.push({ u: d.travel * (trainLen / 2 - f * trainLen), side: d.trackSide })
+    }
+    const servesSide = (d: PlatformDir, side: 1 | -1) => type === 'island' || d.trackSide === side
+    const escAll: Record<string, string[]> = {}
+    for (const d of dirs) {
+      const ls = [...new Set(pos.filter((x) => servesSide(d, x.side)).map((x) => labelAt(x.u, d)))]
+      ls.sort((a, b) => parseFloat(a.replace('-', '.')) - parseFloat(b.replace('-', '.')))
+      if (ls.length) escAll[d.dir.key] = ls
+    }
+    // 계단 아래 끝(승강장 쪽)을 실측 위치에 맞추고, 위쪽 끝은 승강장 안에 들어가도록 가운데 쪽을 먼저 시도한다
+    const maxC = Math.max(0, length / 2 - run / 2 - 3)
+    const nearFor = (uu: number, side: 1 | -1) => Object.fromEntries(dirs.filter((d) => servesSide(d, side)).map((d) => [d.dir.key, labelAt(uu, d)]))
+    const dataCfgs: StairCfg[] = []
+    const sideP = type === 'island' ? pos : pos.filter((x) => x.side === 1)
+    const sideN = type === 'island' ? pos : pos.filter((x) => x.side === -1)
+    const pairs: [{ u: number } | null, { u: number } | null][] = []
+    if (type === 'island') for (const a of pos) pairs.push([a, a])
+    else if (sideP.length && sideN.length) for (const a of sideP) for (const b of sideN) pairs.push([a, b])
+    else for (const a of [...sideP, ...sideN]) pairs.push(sideP.length ? [a, null] : [null, a])
+    for (const [a, b] of pairs) {
+      const ua = a?.u ?? b!.u
+      const ub = b?.u ?? a!.u
+      const mean = (ua + ub) / 2
+      const inward: 1 | -1 = mean > 0 ? -1 : 1
+      for (const top of [inward, -inward] as (1 | -1)[]) {
+        const ca = ua + (top * run) / 2
+        const cb = ub + (top * run) / 2
+        if (Math.abs(ca) > maxC || Math.abs(cb) > maxC || Math.abs(ca - cb) > 60) continue
+        const shift = (ca + cb) / 2
+        dataCfgs.push({
+          shift,
+          top,
+          off: [ca - shift, cb - shift],
+          near: [a ? nearFor(ua, 1) : {}, b ? nearFor(ub, -1) : {}],
+          pref: Math.abs(ca - cb) * 0.05 + Math.abs(shift) * 0.02 + (top === inward ? 0 : 0.5),
+        })
+      }
+    }
     return {
       p,
       line,
@@ -253,9 +344,12 @@ function buildLayout(station: Station): StationLayout {
       type,
       run,
       kind: esc ? 'escalator' : 'stair',
-      sv: type === 'island' ? 2.6 : 6.9,
+      sv,
       width: type === 'island' ? 3.2 : 3,
-      shift: 0,
+      dirs,
+      dataCfgs,
+      escAll,
+      cfg: { shift: 0, top: 1, off: [0, 0], near: [{}, {}], pref: 0 },
     }
   })
 
@@ -276,22 +370,38 @@ function buildLayout(station: Station): StationLayout {
       }
     }
 
-  // ---- 3단계: 대합실 코어가 다른 노선의 개구부·개찰구 줄과 부딪히지 않게 축 방향으로 옮긴다 ----
+  // ---- 3단계: 계단 배치 고르기 ----
+  // 실측 에스컬레이터 위치가 있으면 그 배치를 우선하고, 없거나 다른 노선의 개구부·개찰구 줄과 부딪히면
+  // 대합실 코어를 승강장 축 방향으로 옮긴 일반 배치(두 계단 나란히·거울 대칭) 중에서 고른다.
   // open: 대합실 바닥 개구부 + 진입 공간, gate: 개찰구 줄, body: 대합실 아래로 내려가는 계단 몸체
   type CoreRect = { r: ORect; kind: 'open' | 'gate' | 'body' }
   const openLen = (q: Place) =>
     Math.min(q.run, q.kind === 'escalator' ? ESC_LANDING + HEADROOM * ESC_SLOPE + 0.6 : HEADROOM * (q.run / Math.max(1, Math.abs(q.py - q.cy))) + 0.6)
-  const coreRects = (q: Place, shift: number): CoreRect[] => {
-    const at2 = (du: number, dv: number): P2 => [q.center[0] + q.u[0] * (du + shift) + q.v[0] * dv, q.center[1] + q.u[1] * (du + shift) + q.v[1] * dv]
+  const stairC = (cfg: StairCfg, i: 0 | 1) => cfg.shift + cfg.off[i]
+  const gateOf = (q: Place, cfg: StairCfg) => q.run / 2 + 9 + Math.max(Math.abs(cfg.off[0]), Math.abs(cfg.off[1]))
+  /** 엘리베이터: 계단 위쪽 끝 너머에 두되, 승강장 밖으로 나가면 아래쪽 끝 너머에 둔다 */
+  const elevOf = (q: Place, cfg: StairCfg): { u: number; v: number }[] => {
+    const one = (c: number, v: number) => {
+      const hi = c + cfg.top * (q.run / 2 + 5.5)
+      const lo = c - cfg.top * (q.run / 2 + 5.5)
+      return { u: Math.abs(hi) <= q.length / 2 - 2 ? hi : lo, v }
+    }
+    return q.type === 'island' ? [one(cfg.shift, 0)] : [one(stairC(cfg, 0), q.sv), one(stairC(cfg, 1), -q.sv)]
+  }
+  const coreRects = (q: Place, cfg: StairCfg): CoreRect[] => {
+    const at2 = (du: number, dv: number): P2 => [q.center[0] + q.u[0] * du + q.v[0] * dv, q.center[1] + q.u[1] * du + q.v[1] * dv]
     const out: CoreRect[] = []
     const ol = openLen(q)
-    for (const sg of [1, -1]) {
-      const top = (-sg * q.run) / 2
-      out.push({ r: segmentRect(at2(top - sg * 3, sg * q.sv), at2(top + sg * ol, sg * q.sv), q.width / 2 + 1.2), kind: 'open' })
-      out.push({ r: segmentRect(at2(top, sg * q.sv), at2(-top, sg * q.sv), q.width / 2 + 0.5), kind: 'body' })
-      out.push({ r: { c: at2(sg * (q.run / 2 + 9), 0), u: q.u, hl: 0.8, hw: (q.type === 'island' ? 22 : 24) / 2 }, kind: 'gate' })
+    for (const i of [0, 1] as const) {
+      const sg = i === 0 ? 1 : -1
+      const c = stairC(cfg, i)
+      const topU = c + (cfg.top * q.run) / 2
+      out.push({ r: segmentRect(at2(topU + cfg.top * 3, sg * q.sv), at2(topU - cfg.top * ol, sg * q.sv), q.width / 2 + 1.2), kind: 'open' })
+      out.push({ r: segmentRect(at2(c - q.run / 2, sg * q.sv), at2(c + q.run / 2, sg * q.sv), q.width / 2 + 0.5), kind: 'body' })
     }
-    out.push({ r: { c: at2(q.run / 2 + 5.5, 0), u: q.u, hl: 2.2, hw: 2.2 }, kind: 'open' })
+    const gate = gateOf(q, cfg)
+    for (const sg of [1, -1]) out.push({ r: { c: at2(cfg.shift + sg * gate, 0), u: q.u, hl: 0.8, hw: (q.type === 'island' ? 22 : 24) / 2 }, kind: 'gate' })
+    for (const e of elevOf(q, cfg)) out.push({ r: { c: at2(e.u, e.v), u: q.u, hl: 2.2, hw: 2.2 }, kind: 'open' })
     return out
   }
   const platformRect = (q: Place): ORect => ({ c: q.center, u: q.u, hl: q.length / 2, hw: q.type === 'island' ? 10.2 : 9.8 })
@@ -302,11 +412,19 @@ function buildLayout(station: Station): StationLayout {
   // 옮길 여유가 적은(짧은) 승강장부터 자리를 잡는다
   for (const q of [...places].sort((a, b) => maxShift(a) - maxShift(b))) {
     const maxD = maxShift(q)
-    const cands = [0, ...[0.2, 0.35, 0.5, 0.65, 0.8, 1].flatMap((f) => [f * maxD, -f * maxD])]
-    let best = { shift: 0, score: Infinity }
-    for (const shift of cands) {
-      let score = 0
-      for (const a of coreRects(q, shift)) {
+    const generic: StairCfg[] = [0, ...[0.2, 0.35, 0.5, 0.65, 0.8, 1].flatMap((f) => [f * maxD, -f * maxD])].map((shift, k) => ({
+      shift,
+      // 코어가 한쪽 끝으로 치우치면 계단 위쪽 끝이 가운데를 향하게 (승강장 밖으로 나가지 않게)
+      top: shift > 0.5 ? -1 : 1,
+      off: [0, 0],
+      near: [{}, {}],
+      // 실측 배치보다 뒤, 일반 배치끼리는 원래 순서(가운데부터)
+      pref: (q.dataCfgs.length ? 5 : 0) + k * 0.001,
+    }))
+    let best = { cfg: generic[0], score: Infinity }
+    for (const cfg of [...q.dataCfgs, ...generic]) {
+      let score = cfg.pref
+      for (const a of coreRects(q, cfg)) {
         if (a.kind === 'body') {
           const lo = Math.min(q.py, q.cy)
           const hi = Math.max(q.py, q.cy)
@@ -318,37 +436,39 @@ function buildLayout(station: Station): StationLayout {
           if (rectsOverlap(a.r, o.c.r)) score += 10
         }
       }
-      if (score < best.score) best = { shift, score }
-      if (score === 0) break
+      if (score < best.score) best = { cfg, score }
     }
-    q.shift = best.shift
-    for (const c of coreRects(q, q.shift)) placedCore.push({ q, c })
+    q.cfg = best.cfg
+    for (const c of coreRects(q, q.cfg)) placedCore.push({ q, c })
   }
 
   // ---- 4단계: 승강장 + 대합실 모델 ----
   const models: PlatformModel[] = places.map((q) => {
-    const { p, line, center, u, v, py, cy, length, type, run, kind, sv, width, shift } = q
-    const [mx, mz] = [center[0] / H, center[1] / H]
+    const { p, line, center, u, v, py, cy, length, type, run, kind, sv, width, cfg, dirs, escAll } = q
+    const { shift, top } = cfg
     const at = (du: number, dv: number, yy: number): V3 => [center[0] + u[0] * du + v[0] * dv, yy, center[1] + u[1] * du + v[1] * dv]
-    // 두 계단은 서로 반대 방향: 하나는 -u 끝에서, 하나는 +u 끝에서 들어간다
-    const mk = (sign: 1 | -1): PStair => {
-      const from = at(shift + (-sign * run) / 2, sign * sv, cy)
-      const to = at(shift + (sign * run) / 2, sign * sv, py)
-      const d: P2 = [u[0] * sign, u[1] * sign]
+    // 두 계단은 같은 방향으로 나란히(상대식은 양쪽 승강장에 거울 대칭으로) 놓는다. 위쪽 끝이 top 방향
+    const mk = (i: 0 | 1): PStair => {
+      const sign = i === 0 ? 1 : -1
+      const c = stairC(cfg, i)
+      const from = at(c + (top * run) / 2, sign * sv, cy)
+      const to = at(c - (top * run) / 2, sign * sv, py)
+      const d: P2 = [u[0] * top, u[1] * top]
       return {
         from,
         to,
         width,
         kind,
         side: sign * sv,
-        entry: [from[0] - d[0] * 1.6, cy, from[2] - d[1] * 1.6],
-        foot: [to[0] + d[0] * 2.5, py, to[2] + d[1] * 2.5],
+        entry: [from[0] + d[0] * 1.6, cy, from[2] + d[1] * 1.6],
+        foot: [to[0] - d[0] * 2.5, py, to[2] - d[1] * 2.5],
+        near: cfg.near[i],
       }
     }
-    const stairs = [mk(1), mk(-1)]
+    const stairs = [mk(0), mk(1)]
     const decks = type === 'island' ? [{ v0: -6, v1: 6 }] : [{ v0: 4.2, v1: 9.6 }, { v0: -9.6, v1: -4.2 }]
     const tracks = type === 'island' ? [-8.2, 8.2] : [2.2, -2.2]
-    const gate = run / 2 + 9
+    const gate = gateOf(q, cfg)
     const hl = Math.max(Math.min(length * 0.3, 36), gate + 7)
     const cw = type === 'island' ? 22 : 24
     const cc = xz(at(shift, 0, 0))
@@ -369,16 +489,7 @@ function buildLayout(station: Station): StationLayout {
         { c: rectPoint(rect, -gate - uh, 0), u, hl: uh, hw: cw / 2 },
       ],
     }
-    const eu = shift + run / 2 + 5.5
-    const elevAt: P2[] = type === 'island' ? [xz(at(eu, 0, 0))] : [xz(at(eu, sv, 0)), xz(at(-eu + 2 * shift, -sv, 0))]
-    const dirs: PlatformDir[] = directionsAt(station.id, p.line).map((d) => {
-      const n = getStation(d.next)
-      const [nx, nz] = localMeters(station, n)
-      const dot = (nx - mx) * u[0] + (nz - mz) * u[1]
-      const travel: 1 | -1 = dot >= 0 ? 1 : -1
-      const trackSide = (travel * (line.side === 'right' ? 1 : -1)) as 1 | -1
-      return { dir: d, travel, trackSide, label: directionLabel(d) }
-    })
+    const elevAt: P2[] = elevOf(q, cfg).map((e) => xz(at(e.u, e.v, 0)))
     return {
       line,
       platform: p,
@@ -397,6 +508,7 @@ function buildLayout(station: Station): StationLayout {
       levelName: levelName(py),
       depthM: p.depth,
       formMeasured: !!p.form,
+      escAll,
     }
   })
 
@@ -499,6 +611,9 @@ function buildLayout(station: Station): StationLayout {
         }
         for (const h of upper.holes) if (rectsOverlap(h, hole) || route.some((q, i) => i > 0 && rectsOverlap(segmentRect(route[i - 1], q, 2.5), h))) cost += 200
         for (const h of lower.holes) if (rectsOverlap(h, segmentRect(l0, s0, 2.2))) cost += 200
+        // 길 안내는 개찰구 줄 가운데를 지나므로 그 앞뒤를 막으면 안 된다
+        for (const C of upper.concourses)
+          for (const sg of [1, -1]) if (rectsOverlap(hole, { c: rectPoint(C.rect, sg * C.gate, 0), u: C.u, hl: 3, hw: 3 })) cost += 250
         if (!best || cost < best.cost) best = { l0, s0, s1, l1, route, hole, cost, u0 }
       }
     const { l0, s0, s1, l1, route, hole, u0 } = best!
@@ -765,6 +880,24 @@ function stairWord(s: Stair) {
   return s.kind === 'escalator' ? '에스컬레이터·계단' : '계단'
 }
 
+/**
+ * 실측 위치에 놓인 계단이면 '7-2 부근 ' 꼴 (뒤에 공백 포함), 아니면 ''.
+ * dirKey가 없으면(내릴 열차 방향을 모를 때) 섬식은 방향별로 함께 적는다
+ */
+function nearText(m: PlatformModel, s: PStair, dirKey?: string): string {
+  if (dirKey) return s.near[dirKey] ? `${s.near[dirKey]} 부근 ` : ''
+  const e = Object.entries(s.near)
+  if (!e.length) return ''
+  if (e.length === 1) return `${e[0][1]} 부근 `
+  return `${e.map(([k, l]) => `${m.dirs.find((d) => d.dir.key === k)?.label ?? ''} ${l}`).join(' / ')} 부근 `
+}
+
+/** 같은 방향의 다른 실측 에스컬레이터 위치 안내 (2곳 이상일 때) */
+function otherEscText(m: PlatformModel, dirKey: string): string {
+  const all = m.escAll[dirKey]
+  return all && all.length > 1 ? ` (이 방향 에스컬레이터: ${all.join(', ')})` : ''
+}
+
 function boardPoint(m: PlatformModel, d: PlatformDir, s: PStair): V3 {
   const [fu] = rectLocal({ c: m.center, u: m.u, hl: 0, hw: 0 }, s.foot[0], s.foot[2])
   const dv = m.type === 'island' ? d.trackSide * 4.8 : d.trackSide * 4.9
@@ -867,12 +1000,17 @@ export function boardingPath(layout: StationLayout, exitRef: string | null, dirK
   steps.push({
     icon: m.y < cy ? 'down' : 'up',
     text:
-      m.type === 'side'
+      (m.type === 'side'
         ? `상대식 승강장이라 방향마다 계단이 따로 있어요. '${d.label}' 표시 ${stairWord(s)}로 ${m.levelName} 승강장까지 ${vertWord(cy, m.y)}기`
-        : `${stairWord(s)}로 ${m.levelName} 승강장${m.formMeasured ? '(섬식, 양방향 공용)' : ''}까지 ${vertWord(cy, m.y)}기`,
+        : `${stairWord(s)}로 ${m.levelName} 승강장${m.formMeasured ? '(섬식, 양방향 공용)' : ''}까지 ${vertWord(cy, m.y)}기`) + otherEscText(m, d.dir.key),
     points: [s.entry, ...stairPts(s), s.foot],
   })
-  steps.push({ icon: 'board', text: `${d.label} 열차 탑승 (${d.trackSide === 1 ? '오른쪽' : '왼쪽'} 선로)`, points: [s.foot, boardPoint(m, d, s)] })
+  const near = s.near[d.dir.key]
+  steps.push({
+    icon: 'board',
+    text: `${d.label} 열차 탑승 (${d.trackSide === 1 ? '오른쪽' : '왼쪽'} 선로)${near ? ` · 내린 곳은 ${near} 부근` : ''}`,
+    points: [s.foot, boardPoint(m, d, s)],
+  })
   const floors = [...new Set([ex?.floorY ?? cy, cy, ...(r.connector ? [r.connector.lowerY, r.connector.upperY] : [])])]
   return finish(steps, m.line.color, { lines: [m.line.id], concourses: [...new Set([ex?.concourse.line ?? m.line.id, m.line.id])], exits: ex ? [ex.exit.ref] : [], floors, connector: !!r.connector }, 0.3)
 }
@@ -902,7 +1040,7 @@ export function transferPath(layout: StationLayout, fromLine: string, toDirKey: 
   const steps: Step[] = [
     {
       icon: ac > a.y ? 'up' : 'down',
-      text: `${a.line.name} 승강장에서 ${stairWord(sa)}로 ${levelName(ac)} 대합실까지 ${vertWord(a.y, ac)}기`,
+      text: `${a.line.name} 승강장에서 ${nearText(a, sa)}${stairWord(sa)}로 ${levelName(ac)} 대합실까지 ${vertWord(a.y, ac)}기`,
       points: [sa.foot, ...rev(stairPts(sa)), sa.entry],
     },
     {
@@ -914,10 +1052,14 @@ export function transferPath(layout: StationLayout, fromLine: string, toDirKey: 
     },
     {
       icon: b.y < bc ? 'down' : 'up',
-      text: `${stairWord(sb)}로 ${b.levelName} ${b.line.name} 승강장까지 ${vertWord(bc, b.y)}기`,
+      text: `${stairWord(sb)}로 ${b.levelName} ${b.line.name} 승강장까지 ${vertWord(bc, b.y)}기${otherEscText(b, d.dir.key)}`,
       points: [sb.entry, ...stairPts(sb), sb.foot],
     },
-    { icon: 'board', text: `${d.label} 열차 탑승 (${d.trackSide === 1 ? '오른쪽' : '왼쪽'} 선로)`, points: [sb.foot, boardPoint(b, d, sb)] },
+    {
+      icon: 'board',
+      text: `${d.label} 열차 탑승 (${d.trackSide === 1 ? '오른쪽' : '왼쪽'} 선로)${sb.near[d.dir.key] ? ` · 내린 곳은 ${sb.near[d.dir.key]} 부근` : ''}`,
+      points: [sb.foot, boardPoint(b, d, sb)],
+    },
   ]
   const floors = [...new Set([ac, bc, ...(r.connector ? [r.connector.lowerY, r.connector.upperY] : [])])]
   const path = finish(steps, b.line.color, { lines: [a.line.id, b.line.id], concourses: [a.line.id, b.line.id], exits: [], floors, connector: !!r.connector })
@@ -938,7 +1080,11 @@ export function exitPath(layout: StationLayout, fromLine: string, exitRef: strin
   const paid = [...r.paid].reverse()
   const unpaid = [...r.unpaid].reverse()
   const steps: Step[] = [
-    { icon: cy > m.y ? 'up' : 'down', text: `하차 후 ${stairWord(s)}로 ${levelName(cy)} 대합실까지 ${vertWord(m.y, cy)}기`, points: [s.foot, ...rev(stairPts(s)), s.entry] },
+    {
+      icon: cy > m.y ? 'up' : 'down',
+      text: `하차 후 ${nearText(m, s)}${stairWord(s)}로 ${levelName(cy)} 대합실까지 ${vertWord(m.y, cy)}기`,
+      points: [s.foot, ...rev(stairPts(s)), s.entry],
+    },
     {
       icon: r.connector ? 'down' : 'walk',
       text: r.connector ? `연결 에스컬레이터로 ${levelName(ex.floorY)} 대합실로 이동 후 '나가는 곳' 쪽으로` : `'${ex.exit.ref}번 출구' 표지를 따라 개찰구까지 이동`,

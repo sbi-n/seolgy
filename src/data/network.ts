@@ -21,6 +21,8 @@ export interface Platform {
   floor?: number
   /** 서울교통공사 역사심도: 승강장 깊이(m, 고가는 음수 = 높이) */
   depth?: number
+  /** 서울교통공사 에스컬레이터 설치현황: 승강장 에스컬레이터 [방면 역명, 칸, 문] (칸은 진행 방향 맨 앞이 1) */
+  esc?: [string, number, number][]
 }
 
 export interface Exit {
