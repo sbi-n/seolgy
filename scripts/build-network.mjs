@@ -1,6 +1,7 @@
 // OSM 원본(JSON) -> src/data/network.json
 // 사용법: node scripts/build-network.mjs <osm-dir> <out-file>
 //   <osm-dir> 에는 overpass.mjs 로 받은 routes_full.json, stations.json, entrances.json, ktx.json 이 있어야 한다.
+import { existsSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { LINES, SAME_STATION, SEPARATE_STATIONS, WALK_LINKS, NAME_ALIASES, FALLBACK_COORDS, SUB_NAMES, STRUCTURE_OVERRIDES } from './lines.mjs'
@@ -383,12 +384,46 @@ const walkLinks = WALK_LINKS.map(([a, b, min]) => {
   return ga && gb ? [ga.id, gb.id, min] : null
 }).filter(Boolean)
 
+// ---------- 실측 환승거리 (서울교통공사, 선택) ----------
+// transfers.csv: 연번,호선,환승역명,환승노선,환승거리(m),환승소요시간(mm:ss)
+const TRANSFER_LINE = {
+  '1호선': '1', '2호선': '2', '3호선': '3', '4호선': '4', '5호선': '5', '6호선': '6', '7호선': '7', '8호선': '8', '9호선': '9',
+  경의중앙선: 'K', 공항철도: 'A', 수인분당선: 'SB', 분당선: 'SB', 신분당선: 'S', 경춘선: 'G', 우이신설선: 'UI', 신림선: 'SL',
+  김포골드라인: 'GF', 서해선: 'WS', 경원선: '1', 국철: 'SB',
+}
+const transfers = []
+const transfersFile = path.join(osmDir, 'transfers.csv')
+if (existsSync(transfersFile)) {
+  const rowsT = (await readFile(transfersFile, 'utf8')).trim().split(/\r?\n/).slice(1).map((l) => l.split(','))
+  const seen = new Map()
+  let skipped = 0
+  for (const [, from, stName, toName, meters, time] of rowsT) {
+    const a = from.trim()
+    const b = TRANSFER_LINE[toName.trim()]
+    if (!b || a === b) { skipped++; if (!b) warnings.push(`환승노선 이름 미매칭: ${stName} ${toName}`); continue }
+    const key = norm(aliasTo.get(stName.trim()) ?? stName.trim())
+    const st = stations.find((x) => norm(x.name) === key && x.platforms.some((p) => p.line === a) && x.platforms.some((p) => p.line === b))
+    if (!st) { skipped++; warnings.push(`환승거리 매칭 실패: ${stName} ${from}호선 -> ${toName}`); continue }
+    const [mm, ss] = time.trim().split(':').map(Number)
+    const v = [st.id, a, b, Number(meters), mm * 60 + ss]
+    seen.set(`${st.id}|${a}|${b}`, v)
+  }
+  // 반대 방향 값이 없으면 같은 거리로 본다
+  for (const v of [...seen.values()]) {
+    const rev = `${v[0]}|${v[2]}|${v[1]}`
+    if (!seen.has(rev)) seen.set(rev, [v[0], v[2], v[1], v[3], v[4]])
+  }
+  transfers.push(...seen.values())
+  console.log(`transfers: ${transfers.length} (원본 ${rowsT.length}행, 제외 ${skipped})`)
+}
+
 const out = {
   generatedAt: new Date().toISOString(),
-  attribution: '© OpenStreetMap contributors (ODbL)',
+  attribution: '© OpenStreetMap contributors (ODbL) · 환승거리: 서울교통공사(공공누리 1유형)',
   lines,
   stations,
   walkLinks,
+  transfers,
 }
 await writeFile(outFile, JSON.stringify(out))
 

@@ -74,15 +74,16 @@ echo "VITE_SEOUL_API_KEY=발급받은키" > .env.local && npm run dev
 | 출구 번호·위치, 휠체어 접근 출구 | OpenStreetMap `subway_entrance` | 실측 (OSM에 등록된 만큼) |
 | 지하/지상/고가 구분 | OSM 선로 `tunnel`·`bridge`·`layer` | 일부 `scripts/lines.mjs`의 `STRUCTURE_OVERRIDES`로 보정 |
 | 정차 순서 | `scripts/lines.mjs` (OSM 경로와 대조) | |
-| 계단·대합실·개찰구 배치, 층 깊이 | 일반적인 역 구조로 생성한 **모식도** | 실제와 다를 수 있음 |
+| 환승 거리·소요시간 | [서울교통공사 환승역거리 소요시간](https://data.seoul.go.kr/dataList/OA-13290/F/1/datasetView.do) (공공누리 1유형) | 실측, 1~8호선이 포함된 환승 140건. 길찾기와 3D 환승 안내의 거리·시간에 사용 |
+| 계단·대합실·개찰구 배치, 층 깊이, 통로 모양 | 일반적인 역 구조로 생성한 **모식도** | 실제와 다를 수 있음 (역사 내부 도면은 공개 데이터가 없음) |
 | 도착 시간·소요 시간 | 노선별 배차 간격과 역간 거리로 추정 | 시간표·급행·지연 미반영 |
 
-지도 데이터 © OpenStreetMap contributors (ODbL).
+지도 데이터 © OpenStreetMap contributors (ODbL). 환승거리 데이터 출처: 서울교통공사.
 
 ## 데이터 다시 만들기
 
 ```bash
-npm run data        # OSM에서 받아(.osm-cache) src/data/network.json 생성
+npm run data        # OSM·환승거리 데이터를 받아(.osm-cache) src/data/network.json 생성
 npm run data:build  # 받아 둔 .osm-cache로 다시 생성만
 ```
 

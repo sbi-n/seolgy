@@ -992,6 +992,17 @@ textarea {
   padding-top: 5px;
 }
 
+.measured {
+  font-style: normal;
+  font-size: 11px;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 0 4px;
+  margin-left: 6px;
+  vertical-align: 1px;
+}
+
 .step-nav {
   display: inline-flex;
   align-items: center;

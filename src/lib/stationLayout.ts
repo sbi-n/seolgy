@@ -8,7 +8,7 @@
 // - 출구 통로는 무료 구역에, 환승 통로·층간 연결 계단은 유료 구역에만 붙는다.
 // - 승강장 계단은 유료 구역 바닥의 개구부를 통해 승강장으로 내려간다(고가역은 올라간다).
 // - 길 안내 경로는 실제 바닥(격자) 위에서 A*로 찾으므로 개구부·엘리베이터를 가로지르지 않고 개찰구를 지난다.
-import { getLine, getStation, type Exit, type Line, type Platform, type Station } from '../data/network'
+import { getLine, getStation, measuredTransfer, type Exit, type Line, type Platform, type Station } from '../data/network'
 import { localMeters } from './geo'
 import { NavGrid, inRect, nearestInRect, rectLocal, rectPoint, rectsOverlap, segmentRect, type ORect, type P2 } from './navgrid'
 import { directionsAt, directionLabel, type Direction } from './topology'
@@ -690,6 +690,8 @@ export interface WalkPath {
   minutes: number
   color: string
   involved: Involved
+  /** 거리·시간이 실측 데이터(서울교통공사 환승거리)인지 */
+  measured?: boolean
 }
 
 function walkMeters(points: V3[]): { horiz: number; vert: number } {
@@ -864,7 +866,9 @@ export function transferPath(layout: StationLayout, fromLine: string, toDirKey: 
   const { r, sa, sb } = best
   const ac = a.concourse.center[1]
   const bc = b.concourse.center[1]
+  const real = measuredTransfer(layout.station.id, a.line.id, b.line.id)
   const { horiz } = walkMeters(r.points)
+  const corridorM = real ? `실측 환승거리 ${real.meters}m` : `약 ${Math.max(10, Math.round(horiz / 10) * 10)}m`
   const steps: Step[] = [
     {
       icon: ac > a.y ? 'up' : 'down',
@@ -875,7 +879,7 @@ export function transferPath(layout: StationLayout, fromLine: string, toDirKey: 
       icon: 'transfer',
       text: r.connector
         ? `'${b.line.name} 갈아타는 곳' 표지를 따라 연결 에스컬레이터로 ${levelName(bc)}까지 이동`
-        : `'${b.line.name} 갈아타는 곳' 표지를 따라 환승 통로 이동 (약 ${Math.max(10, Math.round(horiz / 10) * 10)}m)`,
+        : `'${b.line.name} 갈아타는 곳' 표지를 따라 환승 통로 이동 (${corridorM})`,
       points: [sa.entry, ...r.points, sb.entry],
     },
     {
@@ -886,7 +890,10 @@ export function transferPath(layout: StationLayout, fromLine: string, toDirKey: 
     { icon: 'board', text: `${d.label} 열차 탑승 (${d.trackSide === 1 ? '오른쪽' : '왼쪽'} 선로)`, points: [sb.foot, boardPoint(b, d, sb)] },
   ]
   const floors = [...new Set([ac, bc, ...(r.connector ? [r.connector.lowerY, r.connector.upperY] : [])])]
-  return finish(steps, b.line.color, { lines: [a.line.id, b.line.id], concourses: [a.line.id, b.line.id], exits: [], floors, connector: !!r.connector })
+  const path = finish(steps, b.line.color, { lines: [a.line.id, b.line.id], concourses: [a.line.id, b.line.id], exits: [], floors, connector: !!r.connector })
+  // 3D 경로 모양은 모식도지만, 거리·시간은 실측값이 있으면 그것을 쓴다
+  if (real) return { ...path, meters: real.meters, minutes: Math.max(1, Math.round(real.seconds / 60)), measured: true }
+  return path
 }
 
 /** 하차 후 출구로 나가기 */
@@ -916,6 +923,8 @@ export function exitPath(layout: StationLayout, fromLine: string, exitRef: strin
 
 /** 노선 간 환승 보행 시간 추정(분) - 길찾기 그래프용 빠른 계산 */
 export function transferMinutes(stationId: string, fromLine: string, toLine: string): number {
+  const real = measuredTransfer(stationId, fromLine, toLine)
+  if (real) return Math.max(1, real.seconds / 60)
   const layout = getLayout(stationId)
   const a = layout.platforms.find((p) => p.line.id === fromLine)
   const b = layout.platforms.find((p) => p.line.id === toLine)

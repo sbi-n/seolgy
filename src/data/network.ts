@@ -62,6 +62,8 @@ interface NetworkData {
   lines: Line[]
   stations: Station[]
   walkLinks: [string, string, number][]
+  /** 실측 환승거리 [역, 출발노선, 도착노선, 거리(m), 소요(초)] (서울교통공사) */
+  transfers: [string, string, string, number, number][]
 }
 
 export const network = raw as unknown as NetworkData
@@ -70,6 +72,13 @@ export const stations = network.stations
 export const lineById = new Map(lines.map((l) => [l.id, l]))
 export const stationById = new Map(stations.map((s) => [s.id, s]))
 export const lineOrder = new Map(lines.map((l, i) => [l.id, i]))
+
+const measured = new Map(network.transfers.map(([s, a, b, m, sec]) => [`${s}|${a}|${b}`, { meters: m, seconds: sec }]))
+
+/** 서울교통공사 실측 환승거리·소요시간 (없으면 null) */
+export function measuredTransfer(stationId: string, fromLine: string, toLine: string): { meters: number; seconds: number } | null {
+  return measured.get(`${stationId}|${fromLine}|${toLine}`) ?? null
+}
 
 export function getStation(id: string): Station {
   const s = stationById.get(id)

@@ -148,7 +148,8 @@ export default function StationView({ stationId, init, onBack }: Props) {
             <div className="guide-sum">
               <span>
                 <b>도보 약 {path.minutes}분</b>
-                <span className="muted"> · 약 {Math.round(path.meters / 10) * 10}m</span>
+                <span className="muted"> · {path.measured ? `${path.meters}m` : `약 ${Math.round(path.meters / 10) * 10}m`}</span>
+                {path.measured && <em className="measured">실측</em>}
               </span>
               <span className="step-nav">
                 <button onClick={() => goStep(-1)} aria-label="이전 단계">
