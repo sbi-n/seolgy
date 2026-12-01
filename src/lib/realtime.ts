@@ -1,10 +1,13 @@
 // 서울 열린데이터광장 실시간 도착정보 (선택 사항)
-// .env.local 에 VITE_SEOUL_API_KEY=발급키 를 넣으면 dev/preview 서버 프록시(/seoul-api)로 조회한다.
+// - 배포판: VITE_REALTIME_URL = Cloudflare Worker 프록시 주소 (worker/ 폴더, API 키는 Worker 비밀값)
+// - 로컬 개발: VITE_SEOUL_API_KEY 를 .env.local 에 넣으면 dev 서버 프록시(/seoul-api)로 직접 조회
+//   (이 값은 빌드에 그대로 들어가므로 배포 빌드에는 쓰지 말 것)
 import { getStation, nameOnLine } from '../data/network'
 import type { Direction } from './topology'
 
+const PROXY = (import.meta.env.VITE_REALTIME_URL as string | undefined)?.replace(/\/+$/, '')
 const KEY = import.meta.env.VITE_SEOUL_API_KEY as string | undefined
-export const realtimeEnabled = !!KEY
+export const realtimeEnabled = !!(PROXY || KEY)
 
 const SUBWAY_ID: Record<string, string> = {
   '1001': '1', '1002': '2', '1003': '3', '1004': '4', '1005': '5', '1006': '6', '1007': '7', '1008': '8', '1009': '9',
@@ -33,13 +36,14 @@ interface RawItem {
 const cache = new Map<string, { at: number; items: RealtimeItem[] }>()
 
 export async function fetchRealtime(stationName: string): Promise<RealtimeItem[]> {
-  if (!KEY) return []
+  if (!realtimeEnabled) return []
   const name = stationName === '서울역' ? '서울' : stationName
   const hit = cache.get(name)
   if (hit && Date.now() - hit.at < 20_000) return hit.items
-  const res = await fetch(`/seoul-api/${KEY}/json/realtimeStationArrival/0/40/${encodeURIComponent(name)}`, {
-    signal: AbortSignal.timeout(8000),
-  })
+  const url = PROXY
+    ? `${PROXY}/arrivals/${encodeURIComponent(name)}`
+    : `/seoul-api/${KEY}/json/realtimeStationArrival/0/40/${encodeURIComponent(name)}`
+  const res = await fetch(url, { signal: AbortSignal.timeout(8000) })
   if (!res.ok) throw new Error(`realtime ${res.status}`)
   const json = (await res.json()) as { realtimeArrivalList?: RawItem[] }
   const items = (json.realtimeArrivalList ?? []).flatMap((r): RealtimeItem[] => {

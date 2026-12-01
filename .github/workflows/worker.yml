@@ -1,0 +1,71 @@
+name: Deploy realtime proxy (Cloudflare Worker)
+
+# worker/ 가 바뀌어 main 에 들어오면 Cloudflare Worker 를 배포한다. Actions 탭에서 수동 실행도 가능.
+# 필요한 저장소 시크릿: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, SEOUL_API_KEY
+# (시크릿이 없으면 배포 단계를 건너뛴다)
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'worker/**'
+      - '.github/workflows/worker.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: worker
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      HAS_SECRETS: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' && secrets.SEOUL_API_KEY != '' }}
+    defaults:
+      run:
+        working-directory: worker
+    steps:
+      - name: Check secrets
+        if: env.HAS_SECRETS != 'true'
+        working-directory: .
+        run: echo "::notice::CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID / SEOUL_API_KEY 시크릿이 없어 Worker 배포를 건너뜁니다."
+      - uses: actions/checkout@v7
+        if: env.HAS_SECRETS == 'true'
+      - uses: actions/setup-node@v7
+        if: env.HAS_SECRETS == 'true'
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: worker/package-lock.json
+      - if: env.HAS_SECRETS == 'true'
+        run: npm ci
+      - if: env.HAS_SECRETS == 'true'
+        run: npm run typecheck
+      - name: Deploy
+        id: deploy
+        if: env.HAS_SECRETS == 'true'
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: worker
+          secrets: |
+            SEOUL_API_KEY
+        env:
+          SEOUL_API_KEY: ${{ secrets.SEOUL_API_KEY }}
+      - name: Summary
+        if: env.HAS_SECRETS == 'true'
+        working-directory: .
+        env:
+          URL: ${{ steps.deploy.outputs.deployment-url }}
+        run: |
+          {
+            echo "### Worker 배포 완료"
+            echo ""
+            echo "주소: $URL"
+            echo ""
+            echo "저장소 Variables 의 \`REALTIME_URL\` 을 이 주소로 설정하면 다음 Pages 배포(릴리스)부터 실시간 도착 정보가 켜집니다."
+          } >> "$GITHUB_STEP_SUMMARY"

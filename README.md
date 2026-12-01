@@ -32,13 +32,38 @@ gh release create v0.1.0 --generate-notes
 
 ## 실시간 도착 정보 (선택)
 
-[서울 열린데이터광장](https://data.seoul.go.kr)에서 *실시간 지하철 도착정보* 키를 받아 `.env.local`에 넣으면 실시간 정보를 우선 표시합니다.
+서울시 실시간 도착 API는 HTTP 전용이고 CORS를 허용하지 않아 브라우저(GitHub Pages)에서 바로 부를 수 없습니다. 그래서 `worker/`의 **Cloudflare Worker 프록시**가 API 키를 비밀값으로 보관하고, 허용한 사이트에만 HTTPS + CORS로 응답합니다(같은 역은 20초 캐시).
 
-```
-VITE_SEOUL_API_KEY=발급받은키
-```
+설정 순서 (한 번만):
 
-이 API는 CORS를 허용하지 않아 `vite.config.ts`의 dev/preview 서버 프록시(`/seoul-api`)로 호출합니다. 정적 호스팅에 배포할 때는 같은 경로의 프록시를 따로 두어야 합니다. 키가 없거나 실시간 정보가 없는 노선은 추정치를 보여줍니다.
+1. [서울 열린데이터광장](https://data.seoul.go.kr)에서 **실시간 지하철 인증키** 발급
+2. Cloudflare 계정에서 Workers 화면을 한 번 열어 `workers.dev` 하위 도메인을 만들고,
+   **Account ID**와 **API 토큰**(템플릿: *Edit Cloudflare Workers*) 준비
+3. GitHub 저장소 시크릿 등록: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `SEOUL_API_KEY`
+   ```bash
+   # 값을 클립보드에 복사한 뒤 (값이 셸 기록에 남지 않음)
+   gh secret set CLOUDFLARE_API_TOKEN -R sbi-n/seolgy --body "$(pbpaste)"
+   ```
+4. Actions → **Deploy realtime proxy (Cloudflare Worker)** 실행 (이후엔 `worker/` 변경 시 자동 배포)
+5. 실행 요약에 나온 Worker 주소를 저장소 **Variables**의 `REALTIME_URL`로 등록
+   ```bash
+   gh variable set REALTIME_URL -R sbi-n/seolgy --body "https://seolgy-realtime.<하위도메인>.workers.dev"
+   ```
+6. 릴리스를 게시하면 실시간 정보가 켜진 상태로 Pages에 배포됩니다.
+
+허용 사이트는 `worker/wrangler.jsonc`의 `ALLOWED_ORIGINS`에서 바꿉니다. 실시간 정보가 없는 노선·역은 배차 간격 기반 추정치를 보여줍니다.
+
+로컬 개발:
+
+```bash
+# A) Worker를 로컬에서 띄워 쓰기
+cd worker && cp .dev.vars.example .dev.vars   # 키 입력
+npx wrangler dev                                # http://localhost:8787
+VITE_REALTIME_URL=http://localhost:8787 npm run dev
+
+# B) Vite 개발 서버 프록시로 직접 (키가 빌드에 들어가므로 로컬에서만)
+echo "VITE_SEOUL_API_KEY=발급받은키" > .env.local && npm run dev
+```
 
 ## 데이터와 정확도
 
@@ -78,4 +103,6 @@ src/
   lib/stationLayout.ts 역 3D 구조 생성, 길 안내 경로
   components/NetworkMap.tsx   3D 노선도
   components/StationScene.tsx 역 3D 구조
+worker/                실시간 도착정보 프록시 (Cloudflare Worker)
+.github/workflows/     ci.yml(린트·빌드), deploy.yml(릴리스 -> Pages), worker.yml(Worker 배포)
 ```

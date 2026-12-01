@@ -29,6 +29,8 @@ jobs:
         run: npm run build
         env:
           BASE_PATH: /${{ github.event.repository.name }}/
+          # Worker 프록시 주소 (저장소 Variables 의 REALTIME_URL). 비어 있으면 실시간 정보 없이 예상 시간만 표시
+          VITE_REALTIME_URL: ${{ vars.REALTIME_URL }}
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:

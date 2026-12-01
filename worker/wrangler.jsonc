@@ -1,0 +1,12 @@
+{
+  // 서울시 실시간 지하철 도착정보 프록시 (Cloudflare Worker)
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "seolgy-realtime",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "vars": {
+    // CORS를 허용할 사이트 (쉼표로 구분)
+    "ALLOWED_ORIGINS": "https://sbi-n.github.io,http://localhost:5173,http://127.0.0.1:5173"
+  }
+  // SEOUL_API_KEY 는 비밀값(secret)으로 등록한다: CI가 GitHub 시크릿에서 올리거나 `wrangler secret put SEOUL_API_KEY`
+}

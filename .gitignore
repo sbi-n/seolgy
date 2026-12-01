@@ -25,3 +25,7 @@ dist-ssr
 
 # OSM 원본 데이터 캐시 (npm run data:fetch)
 .osm-cache
+
+# Cloudflare Worker 로컬 비밀값/캐시
+.dev.vars
+.wrangler

@@ -1,0 +1,2 @@
+# 로컬 개발용: 이 파일을 .dev.vars 로 복사하고 키를 넣으세요 (.dev.vars 는 git에 올라가지 않음)
+SEOUL_API_KEY=발급받은키
