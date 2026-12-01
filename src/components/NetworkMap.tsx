@@ -201,6 +201,8 @@ function LabelPainter({ canvasRef, order, selected, focusSet, forced }: { canvas
   useFrame(({ camera, size, gl, controls }) => {
     const canvas = canvasRef.current
     if (!canvas) return
+    // 카메라 행렬은 렌더할 때 갱신되므로, 이번 프레임에 움직인 카메라로 그리려면 먼저 갱신한다 (라벨이 한 프레임 늦게 따라오지 않게)
+    camera.updateMatrixWorld()
     const dpr = gl.getPixelRatio()
     const sig = `${camera.matrixWorld.elements.map((x) => x.toFixed(3)).join(',')}|${camera.projectionMatrix.elements.map((x) => x.toFixed(4)).join(',')}|${size.width}x${size.height}|${dpr}`
     if (sig === last.current) return
@@ -406,7 +408,8 @@ function Flyer({ fly, fit, insets }: { fly: FlyRequest | null; fit: FlyRequest |
     ctrl.update()
     if (a.t >= 1) anim.current = null
     invalidate()
-  })
+    // 컨트롤처럼 먼저 실행해 같은 프레임의 라벨이 움직인 카메라 기준으로 그려지게 한다
+  }, -1)
   return null
 }
 
@@ -476,7 +479,11 @@ export default function NetworkMap({ selected, route, highlightLine, fly, insets
         dpr={[1, 2]}
         camera={{ position: [3, 40, 36], fov: 42, near: 0.1, far: 3000 }}
         gl={{ antialias: true }}
-        onCreated={({ gl }) => gl.setClearColor('#ffffff')}
+        onCreated={({ gl }) => {
+          gl.setClearColor('#ffffff')
+          // 셰이더 컴파일 결과를 동기로 확인하지 않는다 (배포판에서 첫 화면의 메인 스레드 멈춤 방지)
+          gl.debug.checkShaderErrors = import.meta.env.DEV
+        }}
       >
         <MapControls makeDefault target={[2, 0, 3]} enableDamping dampingFactor={0.14} maxPolarAngle={1.2} minDistance={1.2} maxDistance={320} zoomSpeed={1.1} />
         <Grid

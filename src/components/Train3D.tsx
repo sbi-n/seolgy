@@ -1,11 +1,16 @@
-// 단순화한 전동차 모형: 흰 차체 + 회색 외곽선, 경사 앞유리, 연속 창 띠, 출입문 선, 노선색 띠.
+// 단순화한 전동차 모형: 흰 차체 + 회색 외곽선, 앞유리, 창 띠, 출입문, 노선색 띠, 둥근 바퀴.
 // 원점 = 레일 윗면 / 편성 중앙, +x = 진행 방향.
 // 겹치는 면은 바깥쪽으로 조금씩 띄워서(z-fighting 방지) 붙인다.
-import { Edges, Outlines } from '@react-three/drei'
+//
+// 성능: 부품을 하나씩 그리면 차량 한 칸에 draw call이 60개 가까이 나온다.
+// 편성 전체를 재질별로 한 지오메트리로 합쳐 편성당 draw call 13개 이하로 그리고,
+// 같은 노선·승강장 길이의 편성(양방향 열차)은 합친 지오메트리를 캐시에서 공유한다.
+import { useFrame, useThree } from '@react-three/fiber'
 import { useMemo } from 'react'
 import * as THREE from 'three'
+import { mergeGeometries, toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import type { Line } from '../data/network'
-import { GAP, trainSpec, type CarSpec } from '../lib/trainSpec'
+import { GAP, trainSpec } from '../lib/trainSpec'
 
 const W = 3.0 // 차체 폭
 const H = 3.45 // 차체 높이
@@ -28,10 +33,69 @@ const mat = {
   roof: new THREE.MeshLambertMaterial({ color: '#f1f2f4' }),
   lamp: new THREE.MeshBasicMaterial({ color: '#fff6dc' }),
 }
+type PartKey = keyof typeof mat | 'stripe'
+const PART_KEYS: Exclude<PartKey, 'body'>[] = ['glass', 'door', 'stripe', 'under', 'wheel', 'frame', 'roof', 'lamp']
 
-// 바퀴(원기둥, 축이 z 방향)와 차축
-const geoWheel = new THREE.CylinderGeometry(WHEEL_R, WHEEL_R, 0.16, 24).rotateX(Math.PI / 2)
-const geoAxle = new THREE.CylinderGeometry(0.07, 0.07, RAIL_Z * 2, 8).rotateX(Math.PI / 2)
+const edgeMat = {
+  door: new THREE.LineBasicMaterial({ color: '#a9adb2' }),
+  roof: new THREE.LineBasicMaterial({ color: '#c4c4c4' }),
+  wheel: new THREE.LineBasicMaterial({ color: '#3f4347' }),
+}
+type EdgeKey = keyof typeof edgeMat
+const EDGE_KEYS = Object.keys(edgeMat) as EdgeKey[]
+
+const stripeMats = new Map<string, THREE.Material>()
+function stripeMat(color: string) {
+  let m = stripeMats.get(color)
+  if (!m) stripeMats.set(color, (m = new THREE.MeshLambertMaterial({ color })))
+  return m
+}
+
+// 차체 외곽선: 뒷면을 화면 기준 일정 두께만큼 부풀려 그리는 셸(drei Outlines와 같은 방식)
+const outlineMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide,
+  uniforms: {
+    color: { value: new THREE.Color(STROKE) },
+    thickness: { value: 2 },
+    size: { value: new THREE.Vector2(1, 1) },
+  },
+  vertexShader: /* glsl */ `
+    uniform float thickness;
+    uniform vec2 size;
+    void main() {
+      vec4 clipPosition = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      vec4 clipNormal = projectionMatrix * modelViewMatrix * vec4(normal, 0.0);
+      clipPosition.xy += normalize(clipNormal.xy) * thickness / size * clipPosition.w * 2.0;
+      gl_Position = clipPosition;
+    }`,
+  fragmentShader: /* glsl */ `
+    uniform vec3 color;
+    void main() {
+      gl_FragColor = vec4(color, 1.0);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }`,
+})
+
+/** 합치기 전 원본: uv 없는 비인덱스 지오메트리 (합칠 때 속성이 같아야 한다) */
+function prep(g: THREE.BufferGeometry): THREE.BufferGeometry {
+  const out = g.index ? g.toNonIndexed() : g
+  out.deleteAttribute('uv')
+  return out
+}
+const SRC = {
+  box: prep(new THREE.BoxGeometry(1, 1, 1)),
+  // 바퀴(원기둥, 축이 z 방향)와 차축
+  wheel: prep(new THREE.CylinderGeometry(WHEEL_R, WHEEL_R, 0.16, 24).rotateX(Math.PI / 2)),
+  axle: prep(new THREE.CylinderGeometry(0.07, 0.07, RAIL_Z * 2, 8).rotateX(Math.PI / 2)),
+  // 운전실 앞 모서리를 감싸는 노선색 띠 (+z 쪽 / -z 쪽)
+  cornerL: prep(new THREE.CylinderGeometry(BEVEL + 0.065, BEVEL + 0.065, 0.26, 8, 1, true, 0, Math.PI / 2)),
+  cornerR: prep(new THREE.CylinderGeometry(BEVEL + 0.065, BEVEL + 0.065, 0.26, 8, 1, true, Math.PI / 2, Math.PI / 2)),
+}
+const SRC_EDGES = {
+  box: new THREE.EdgesGeometry(SRC.box),
+  wheel: new THREE.EdgesGeometry(SRC.wheel, 40),
+}
 
 interface Nose {
   /** 경사 앞유리 아래/위 끝 (도형 좌표) */
@@ -92,25 +156,69 @@ function bodyGeometry(len: number, cab: boolean, highspeed: boolean): { geom: TH
   })
   g.translate(0, BEVEL, -depth / 2)
   g.computeVertexNormals()
-  return { geom: g, nose }
+  return { geom: prep(g), nose }
 }
 
-function Car({ spec, line, lineMat }: { spec: CarSpec; line: Line; lineMat: THREE.Material }) {
-  const { len, cab } = spec
-  const highspeed = line.kind === 'highspeed'
-  const { geom, nose } = useMemo(() => bodyGeometry(len, cab !== 0, highspeed), [len, cab, highspeed])
+interface TrainGeometry {
+  body: THREE.BufferGeometry
+  /** 외곽선용: 법선을 매끄럽게 한 차체 */
+  hull: THREE.BufferGeometry
+  parts: Partial<Record<Exclude<PartKey, 'body'>, THREE.BufferGeometry>>
+  edges: Partial<Record<EdgeKey, THREE.BufferGeometry>>
+}
 
-  // 측면 배치 (운전실은 +x 쪽 기준으로 계산하고, cab = -1이면 차량을 통째로 180도 돌린다)
-  const side = useMemo(() => {
+/** 편성 전체를 재질별로 합친 지오메트리 */
+function buildTrain(line: Line, platformLength: number): TrainGeometry {
+  const spec = trainSpec(line, platformLength)
+  const highspeed = line.kind === 'highspeed'
+  const lists = new Map<string, THREE.BufferGeometry[]>()
+  const push = (key: string, g: THREE.BufferGeometry) => {
+    const l = lists.get(key)
+    if (l) l.push(g)
+    else lists.set(key, [g])
+  }
+  const carM = new THREE.Matrix4()
+  const m = new THREE.Matrix4()
+  const pos = new THREE.Vector3()
+  const scl = new THREE.Vector3()
+  const rot = new THREE.Quaternion()
+  const eul = new THREE.Euler()
+  const zAxis = new THREE.Vector3(0, 0, 1)
+  /** 원본을 크기 조절하고 z축으로 rz 돌린 뒤 (x, y, z)로 옮겨 차량 좌표계에 넣는다 */
+  const put = (
+    key: PartKey,
+    src: THREE.BufferGeometry,
+    p: [number, number, number],
+    s: [number, number, number] = [1, 1, 1],
+    rz = 0,
+    edge?: [EdgeKey, THREE.BufferGeometry],
+  ) => {
+    m.compose(pos.set(...p), rot.setFromAxisAngle(zAxis, rz), scl.set(...s)).premultiply(carM)
+    push(key, src.clone().applyMatrix4(m))
+    if (edge) push(`edge:${edge[0]}`, edge[1].clone().applyMatrix4(m))
+  }
+  const box = (key: PartKey, size: [number, number, number], p: [number, number, number], edge?: EdgeKey, rz = 0) =>
+    put(key, SRC.box, p, size, rz, edge ? [edge, SRC_EDGES.box] : undefined)
+
+  const bodies = new Map<string, { geom: THREE.BufferGeometry; nose: Nose | null }>()
+  for (const car of spec.cars) {
+    const { len, cab } = car
+    carM.makeRotationFromEuler(eul.set(0, cab === -1 ? Math.PI : 0, 0)).setPosition(car.x, 0, 0)
+    const bk = `${len}|${cab !== 0}`
+    let bodyInfo = bodies.get(bk)
+    if (!bodyInfo) bodies.set(bk, (bodyInfo = bodyGeometry(len, cab !== 0, highspeed)))
+    const { geom, nose } = bodyInfo
+    put('body', geom, [0, LIFT, 0])
+
+    // 측면 배치 (운전실은 +x 쪽 기준으로 계산하고, cab = -1이면 차량을 통째로 180도 돌린다)
     const noseLen = cab === 0 ? 0 : highspeed ? 5.2 : 1.9
     const xa = -len / 2 + 0.7
     const xb = len / 2 - 0.7 - noseLen
+    const doorsN = highspeed ? 1 : Math.max(2, Math.round((xb - xa) / 5.2))
+    const doors = Array.from({ length: doorsN }, (_, i) => (highspeed ? xa + 1.2 : xa + ((xb - xa) * (i + 0.5)) / doorsN))
     // 일반 전동차 운전실: 옆 창 하나, 노선색 띠는 앞 모서리까지 이어서 앞면으로 돌아간다
     const metroCab = cab !== 0 && !highspeed
     const stripeEnd = metroCab ? len / 2 - BEVEL : xb
-    const cabWin = metroCab ? { x: len / 2 - 1.42, w: 0.9 } : null
-    const doorsN = highspeed ? 1 : Math.max(2, Math.round((xb - xa) / 5.2))
-    const doors = Array.from({ length: doorsN }, (_, i) => (highspeed ? xa + 1.2 : xa + ((xb - xa) * (i + 0.5)) / doorsN))
     // 노선색 띠는 출입문 앞에서 끊는다
     const stripes: { x: number; w: number }[] = []
     let from = xa
@@ -120,139 +228,110 @@ function Car({ spec, line, lineMat }: { spec: CarSpec; line: Line; lineMat: THRE
       from = d + DOOR_W / 2 + 0.08
     }
     if (stripeEnd - from > 0.2) stripes.push({ x: (from + stripeEnd) / 2, w: stripeEnd - from })
-    return { xa, xb, doors, stripes, cabWin, metroCab }
-  }, [len, cab, highspeed])
 
-  const visor = useMemo(() => {
-    if (!nose) return null
-    const [ax, ay] = nose.a
-    const [bx, by] = nose.b
-    const dx = bx - ax
-    const dy = by - ay
-    const l = Math.hypot(dx, dy)
-    // 바깥(앞-위) 방향 법선. 압출 베벨만큼 표면이 밀려나 있으므로 그만큼 더 띄운다
-    const nx = dy / l
-    const ny = -dx / l
-    const off = BEVEL + 0.04
-    return { cx: (ax + bx) / 2 + nx * off, cy: (ay + by) / 2 + ny * off + BEVEL, ang: Math.atan2(dy, dx), l }
-  }, [nose])
+    // 지붕 기기, 하부 기기
+    box('roof', [len * 0.55, 0.2, W * 0.42], [-len * 0.05, LIFT + H + 0.06, 0], 'roof')
+    box('under', [len * 0.72, 0.42, W - 0.7], [0, LIFT - 0.12, 0])
+    // 대차: 둥근 바퀴 2축(좌우) + 바깥쪽 옆 프레임 + 받침(볼스터)
+    for (const k of [-1, 1]) {
+      const bx = k * len * 0.36
+      for (const ax of [-AXLE_HALF, AXLE_HALF]) {
+        for (const z of [-RAIL_Z, RAIL_Z]) put('wheel', SRC.wheel, [bx + ax, WHEEL_R, z], undefined, 0, ['wheel', SRC_EDGES.wheel])
+        put('frame', SRC.axle, [bx + ax, WHEEL_R, 0])
+      }
+      for (const sz of [-1, 1]) box('frame', [AXLE_HALF * 2 + 0.9, 0.3, 0.12], [bx, WHEEL_R + 0.05, sz * (RAIL_Z + 0.2)])
+      box('frame', [0.9, LIFT - WHEEL_R - 0.2, RAIL_Z * 2 + 0.5], [bx, (WHEEL_R + 0.2 + LIFT) / 2, 0])
+    }
+    // 측면: 창 띠 < 출입문 < 노선색 띠 순서로 바깥에 붙인다
+    for (const sz of [-1, 1]) {
+      const zs = (sz * W) / 2
+      box('glass', [xb - xa, 1.05, 0.03], [(xa + xb) / 2, LIFT + 2.12, zs + sz * 0.015])
+      if (metroCab) box('glass', [0.9, 1.05, 0.03], [len / 2 - 1.42, LIFT + 2.12, zs + sz * 0.015])
+      for (const x of doors) box('door', [DOOR_W, 2.36, 0.04], [x, LIFT + 1.42, zs + sz * 0.035], 'door')
+      for (const st of stripes) box('stripe', [st.w, 0.26, 0.03], [st.x, LIFT + 1.08, zs + sz * 0.065])
+    }
+    // 운전실 앞면: 앞유리 + 헤드라이트 띠를 한 장의 검은 마스크처럼, 그 아래로 노선색 띠가 옆면에서 돌아 들어온다
+    if (nose) {
+      const [ax, ay] = nose.a
+      const [bx2, by] = nose.b
+      const dx = bx2 - ax
+      const dy = by - ay
+      const l = Math.hypot(dx, dy)
+      // 바깥(앞-위) 방향 법선. 압출 베벨만큼 표면이 밀려나 있으므로 그만큼 더 띄운다
+      const off = BEVEL + 0.04
+      const cx = (ax + bx2) / 2 + (dy / l) * off
+      const cy = (ay + by) / 2 + (-dx / l) * off + BEVEL
+      box('glass', [l * (metroCab ? 0.97 : 0.86), 0.05, W - BEVEL * 2 - (metroCab ? 0.1 : 0.3)], [cx, LIFT + cy, 0], undefined, Math.atan2(dy, dx))
+    }
+    if (metroCab && nose?.face) {
+      const fx = len / 2
+      // 헤드라이트 띠 높이 (차체 바닥 기준): 앞유리가 시작하는 꺾임 바로 아래. 위로 앞유리 아래 끝까지 올려 마스크로 잇는다
+      const lampY = BEVEL + nose.face[1] - 0.17
+      box('glass', [0.04, 0.5, W - BEVEL * 2 - 0.1], [fx + 0.035, LIFT + lampY + 0.08, 0])
+      for (const sz of [-1, 1]) box('lamp', [0.03, 0.11, 0.52], [fx + 0.065, LIFT + lampY, sz * 0.82])
+      // 노선색 띠: 앞면 + 양쪽 둥근 모서리
+      box('stripe', [0.03, 0.26, W - BEVEL * 2], [fx + 0.065, LIFT + 1.08, 0])
+      put('stripe', SRC.cornerL, [fx - BEVEL, LIFT + 1.08, W / 2 - BEVEL])
+      put('stripe', SRC.cornerR, [fx - BEVEL, LIFT + 1.08, -(W / 2 - BEVEL)])
+      // 앞 스커트
+      box('under', [0.06, 0.4, W - 0.9], [fx - 0.5, LIFT - 0.14, 0])
+    }
+  }
+  // 차량 연결부(주름막)
+  carM.identity()
+  for (const c of spec.cars.slice(1)) box('under', [GAP + 0.5, H - 1.0, W - 0.8], [c.x - c.len / 2 - GAP / 2, LIFT + H * 0.48, 0])
 
-  const bandW = side.xb - side.xa
-  const zs = W / 2
-  // 헤드라이트 띠 높이 (차체 바닥 기준): 앞유리가 시작하는 꺾임 바로 아래
-  const lampY = nose?.face ? BEVEL + nose.face[1] - 0.17 : 0
-  return (
-    <group position={[spec.x, 0, 0]} rotation={[0, cab === -1 ? Math.PI : 0, 0]}>
-      <mesh geometry={geom} material={mat.body} position={[0, LIFT, 0]}>
-        <Outlines thickness={2} color={STROKE} />
-      </mesh>
-      {/* 지붕 기기, 하부 기기, 대차 */}
-      <mesh material={mat.roof} position={[-len * 0.05, LIFT + H + 0.06, 0]}>
-        <boxGeometry args={[len * 0.55, 0.2, W * 0.42]} />
-        <Edges color="#c4c4c4" />
-      </mesh>
-      <mesh material={mat.under} position={[0, LIFT - 0.12, 0]}>
-        <boxGeometry args={[len * 0.72, 0.42, W - 0.7]} />
-      </mesh>
-      {/* 대차: 둥근 바퀴 2축(좌우) + 바깥쪽 옆 프레임 */}
-      {[-1, 1].map((k) => (
-        <group key={k} position={[k * len * 0.36, 0, 0]}>
-          {[-AXLE_HALF, AXLE_HALF].map((ax) => (
-            <group key={ax} position={[ax, WHEEL_R, 0]}>
-              {[-RAIL_Z, RAIL_Z].map((z) => (
-                <mesh key={z} geometry={geoWheel} material={mat.wheel} position={[0, 0, z]}>
-                  <Edges color="#3f4347" threshold={40} />
-                </mesh>
-              ))}
-              <mesh geometry={geoAxle} material={mat.frame} />
-            </group>
-          ))}
-          {[-1, 1].map((sz) => (
-            <mesh key={sz} material={mat.frame} position={[0, WHEEL_R + 0.05, sz * (RAIL_Z + 0.2)]}>
-              <boxGeometry args={[AXLE_HALF * 2 + 0.9, 0.3, 0.12]} />
-            </mesh>
-          ))}
-          {/* 받침(볼스터): 대차 프레임과 차체 바닥을 잇는다 */}
-          <mesh material={mat.frame} position={[0, (WHEEL_R + 0.2 + LIFT) / 2, 0]}>
-            <boxGeometry args={[0.9, LIFT - WHEEL_R - 0.2, RAIL_Z * 2 + 0.5]} />
-          </mesh>
-        </group>
-      ))}
-      {/* 측면: 창 띠 < 출입문 < 노선색 띠 순서로 바깥에 붙인다 */}
-      {[-1, 1].map((sz) => (
-        <group key={sz} position={[0, LIFT, sz * zs]}>
-          <mesh material={mat.glass} position={[(side.xa + side.xb) / 2, 2.12, sz * 0.015]}>
-            <boxGeometry args={[bandW, 1.05, 0.03]} />
-          </mesh>
-          {side.doors.map((x, i) => (
-            <mesh key={i} material={mat.door} position={[x, 1.42, sz * 0.035]}>
-              <boxGeometry args={[DOOR_W, 2.36, 0.04]} />
-              <Edges color="#a9adb2" />
-            </mesh>
-          ))}
-          {side.cabWin && (
-            <mesh material={mat.glass} position={[side.cabWin.x, 2.12, sz * 0.015]}>
-              <boxGeometry args={[side.cabWin.w, 1.05, 0.03]} />
-            </mesh>
-          )}
-          {side.stripes.map((st, i) => (
-            <mesh key={i} material={lineMat} position={[st.x, 1.08, sz * 0.065]}>
-              <boxGeometry args={[st.w, 0.26, 0.03]} />
-            </mesh>
-          ))}
-        </group>
-      ))}
-      {/* 운전실 앞면: 앞유리 + 헤드라이트 띠를 한 장의 검은 마스크처럼, 그 아래로 노선색 띠가 옆면에서 돌아 들어온다 */}
-      {visor && (
-        <mesh material={mat.glass} position={[visor.cx, LIFT + visor.cy, 0]} rotation={[0, 0, visor.ang]}>
-          <boxGeometry args={[visor.l * (side.metroCab ? 0.97 : 0.86), 0.05, W - BEVEL * 2 - (side.metroCab ? 0.1 : 0.3)]} />
-        </mesh>
-      )}
-      {side.metroCab && nose?.face && (
-        <group position={[len / 2, LIFT, 0]}>
-          {/* 헤드라이트 띠: 위로 앞유리 아래 끝까지 올려 한 장의 마스크로 잇는다 */}
-          <mesh material={mat.glass} position={[0.035, lampY + 0.08, 0]}>
-            <boxGeometry args={[0.04, 0.5, W - BEVEL * 2 - 0.1]} />
-          </mesh>
-          {[-1, 1].map((sz) => (
-            <mesh key={sz} material={mat.lamp} position={[0.065, lampY, sz * 0.82]}>
-              <boxGeometry args={[0.03, 0.11, 0.52]} />
-            </mesh>
-          ))}
-          {/* 노선색 띠: 앞면 + 양쪽 둥근 모서리 */}
-          <mesh material={lineMat} position={[0.065, 1.08, 0]}>
-            <boxGeometry args={[0.03, 0.26, W - BEVEL * 2]} />
-          </mesh>
-          {[-1, 1].map((sz) => (
-            <mesh key={sz} material={lineMat} position={[-BEVEL, 1.08, sz * (W / 2 - BEVEL)]}>
-              <cylinderGeometry args={[BEVEL + 0.065, BEVEL + 0.065, 0.26, 8, 1, true, sz === 1 ? 0 : Math.PI / 2, Math.PI / 2]} />
-            </mesh>
-          ))}
-          {/* 앞 스커트 */}
-          <mesh material={mat.under} position={[-0.5, -0.14, 0]}>
-            <boxGeometry args={[0.06, 0.4, W - 0.9]} />
-          </mesh>
-        </group>
-      )}
-    </group>
-  )
+  const merged = (key: string) => {
+    const l = lists.get(key)
+    if (!l?.length) return undefined
+    const g = mergeGeometries(l, false)
+    for (const x of l) x.dispose()
+    return g ?? undefined
+  }
+  const body = merged('body')!
+  const parts: TrainGeometry['parts'] = {}
+  for (const k of PART_KEYS) parts[k] = merged(k)
+  const edges: TrainGeometry['edges'] = {}
+  for (const k of EDGE_KEYS) edges[k] = merged(`edge:${k}`)
+  for (const b of bodies.values()) b.geom.dispose()
+  return { body, hull: toCreasedNormals(body, Math.PI), parts, edges }
+}
+
+// 최근에 쓴 편성 지오메트리 캐시 (역을 오갈 때 다시 만들지 않게). 밀려난 것은 GPU 버퍼를 해제한다
+const CACHE_MAX = 16
+const cache = new Map<string, TrainGeometry>()
+function trainGeometry(line: Line, platformLength: number): TrainGeometry {
+  const key = `${line.id}|${platformLength.toFixed(2)}`
+  let g = cache.get(key)
+  if (g) cache.delete(key)
+  else g = buildTrain(line, platformLength)
+  cache.set(key, g)
+  while (cache.size > CACHE_MAX) {
+    const [oldKey, old] = cache.entries().next().value!
+    cache.delete(oldKey)
+    for (const x of [old.body, old.hull, ...Object.values(old.parts), ...Object.values(old.edges)]) x?.dispose()
+  }
+  return g
 }
 
 /** 진행 방향(+x)으로 놓인 열차. platformLength에 맞춰 편성 길이를 정한다 */
 export function DeformeTrain({ line, platformLength }: { line: Line; platformLength: number }) {
-  const spec = useMemo(() => trainSpec(line, platformLength), [line, platformLength])
-  const lineMat = useMemo(() => new THREE.MeshLambertMaterial({ color: line.color }), [line.color])
+  const geo = useMemo(() => trainGeometry(line, platformLength), [line, platformLength])
+  const gl = useThree((s) => s.gl)
+  // 외곽선 두께는 화면 픽셀 기준이라 그리기 버퍼 크기를 알아야 한다
+  useFrame(() => gl.getDrawingBufferSize(outlineMat.uniforms.size.value))
   return (
     <group>
-      {spec.cars.map((c, i) => (
-        <Car key={i} spec={c} line={line} lineMat={lineMat} />
-      ))}
-      {/* 차량 연결부(주름막) */}
-      {spec.cars.slice(1).map((c, i) => (
-        <mesh key={i} material={mat.under} position={[c.x - c.len / 2 - GAP / 2, LIFT + H * 0.48, 0]}>
-          <boxGeometry args={[GAP + 0.5, H - 1.0, W - 0.8]} />
-        </mesh>
-      ))}
+      <mesh geometry={geo.body} material={mat.body} />
+      <mesh geometry={geo.hull} material={outlineMat} />
+      {PART_KEYS.map((k) => {
+        const g = geo.parts[k]
+        return g && <mesh key={k} geometry={g} material={k === 'stripe' ? stripeMat(line.color) : mat[k]} />
+      })}
+      {EDGE_KEYS.map((k) => {
+        const g = geo.edges[k]
+        return g && <lineSegments key={k} geometry={g} material={edgeMat[k]} />
+      })}
     </group>
   )
 }

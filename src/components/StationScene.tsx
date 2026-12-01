@@ -1,7 +1,10 @@
-import { Edges, Line, OrbitControls } from '@react-three/drei'
+import { Line, OrbitControls } from '@react-three/drei'
 import { Canvas, useFrame, useThree } from '@react-three/fiber'
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import * as THREE from 'three'
+import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js'
+import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js'
+import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js'
 import { estimateArrivals } from '../lib/arrivals'
 import { AnchorLayer, AnchorProjector, type Anchor, type AnchorRegistry } from './anchors'
 import { DeformeTrain } from './Train3D'
@@ -36,9 +39,143 @@ function Mat({ color = '#ffffff', opacity = 1, side }: { color?: string; opacity
   return <meshLambertMaterial color={color} transparent={o < 1} opacity={o} depthWrite={o >= 1} side={side} />
 }
 
+// ---- 외곽선 배치 ----
+// 부재마다 외곽선을 따로 그리면 draw call이 부재 수만큼 늘어난다 (복잡한 역은 170개 이상).
+// Edge는 부모 메시를 등록만 하고, EdgeBatch가 월드 좌표 외곽선을 색깔별로 하나의 선 묶음으로 합쳐 그린다.
+// 외곽선이 붙는 구조물은 움직이지 않으므로 등록·색·지오메트리·위치가 바뀔 때만 다시 합친다.
+interface EdgeReg {
+  obj: THREE.Mesh
+  color: string
+  threshold: number
+  geo: THREE.BufferGeometry | null
+  mw: THREE.Matrix4
+}
+interface EdgeBatchApi {
+  add: (r: EdgeReg) => () => void
+}
+const EdgeBatchCtx = createContext<EdgeBatchApi | null>(null)
+const EDGE_CELL = 64
+/** 지오메트리별 외곽선 (색만 바뀌어 다시 합칠 때는 다시 계산하지 않는다) */
+const edgeCache = new WeakMap<THREE.BufferGeometry, Map<number, ArrayLike<number>>>()
+function edgesOf(geo: THREE.BufferGeometry, threshold: number): ArrayLike<number> {
+  let m = edgeCache.get(geo)
+  if (!m) edgeCache.set(geo, (m = new Map()))
+  let a = m.get(threshold)
+  if (!a) {
+    const eg = new THREE.EdgesGeometry(geo, threshold)
+    a = eg.attributes.position.array
+    eg.dispose()
+    m.set(threshold, a)
+  }
+  return a
+}
+
+function EdgeBatch({ children }: { children: ReactNode }) {
+  const group = useRef<THREE.Group>(null)
+  const regs = useRef(new Set<EdgeReg>())
+  const dirty = useRef(false)
+  const mats = useRef(new Map<string, LineMaterial>())
+  const size = useThree((st) => st.size)
+  const api = useMemo<EdgeBatchApi>(
+    () => ({
+      add: (r) => {
+        regs.current.add(r)
+        dirty.current = true
+        return () => {
+          regs.current.delete(r)
+          dirty.current = true
+        }
+      },
+    }),
+    [],
+  )
+  const rebuild = () => {
+    const g = group.current
+    if (!g || !dirty.current) return
+    dirty.current = false
+    for (const c of [...g.children]) {
+      g.remove(c)
+      ;(c as LineSegments2).geometry.dispose()
+    }
+    // 색 + 공간 구역(가로 EDGE_CELL, 층 단위)별로 묶는다: 한 덩어리로 합치면 화면 밖 외곽선까지 매 프레임 처리하게 되므로
+    // 구역으로 나눠 three.js의 화면 밖 컬링이 계속 동작하게 한다
+    const groups = new Map<string, { color: string; list: EdgeReg[] }>()
+    const v = new THREE.Vector3()
+    for (const r of regs.current) {
+      const geo = r.obj.geometry
+      if (!geo) continue
+      r.obj.updateWorldMatrix(true, false)
+      if (!geo.boundingSphere) geo.computeBoundingSphere()
+      v.copy(geo.boundingSphere!.center).applyMatrix4(r.obj.matrixWorld)
+      const key = `${r.color}|${Math.floor(v.x / EDGE_CELL)}|${Math.round(v.y / 7)}|${Math.floor(v.z / EDGE_CELL)}`
+      const gr = groups.get(key)
+      if (gr) gr.list.push(r)
+      else groups.set(key, { color: r.color, list: [r] })
+    }
+    for (const { color, list } of groups.values()) {
+      let n = 0
+      const parts = list.map((r) => {
+        r.geo = r.obj.geometry
+        r.mw.copy(r.obj.matrixWorld)
+        const e = edgesOf(r.obj.geometry, r.threshold)
+        n += e.length
+        return { e, m: r.mw }
+      })
+      const out = new Float32Array(n)
+      let o = 0
+      for (const { e, m } of parts) {
+        for (let i = 0; i < e.length; i += 3, o += 3) v.set(e[i], e[i + 1], e[i + 2]).applyMatrix4(m).toArray(out, o)
+      }
+      let mat = mats.current.get(color)
+      if (!mat) mats.current.set(color, (mat = new LineMaterial({ color: new THREE.Color(color).getHex(), linewidth: 1 })))
+      mat.resolution.set(size.width, size.height)
+      const line = new LineSegments2(new LineSegmentsGeometry().setPositions(out), mat)
+      line.raycast = () => {}
+      g.add(line)
+    }
+  }
+  // 자식들이 등록을 마친 뒤(자식 layout effect가 먼저 돈다) 같은 커밋 안에서 합쳐, 외곽선이 한 프레임 늦게 뜨지 않게 한다
+  useLayoutEffect(rebuild)
+  useFrame(() => {
+    // 등록된 메시의 지오메트리나 위치가 바뀌었으면 다시 합친다 (평소에는 비교만)
+    for (const r of regs.current) {
+      if (r.obj.geometry !== r.geo || !r.obj.matrixWorld.equals(r.mw)) {
+        dirty.current = true
+        break
+      }
+    }
+    rebuild()
+  })
+  useEffect(() => {
+    for (const m of mats.current.values()) m.resolution.set(size.width, size.height)
+  }, [size.width, size.height])
+  useEffect(() => {
+    const g = group.current
+    const ms = mats.current
+    return () => {
+      for (const c of g?.children ?? []) (c as LineSegments2).geometry.dispose()
+      for (const m of ms.values()) m.dispose()
+    }
+  }, [])
+  return (
+    <EdgeBatchCtx.Provider value={api}>
+      <group ref={group} />
+      {children}
+    </EdgeBatchCtx.Provider>
+  )
+}
+
 function Edge({ color = EDGE, threshold = 20 }: { color?: string; threshold?: number }) {
   const ghost = useContext(GhostCtx)
-  return <Edges color={ghost ? '#ededed' : color} threshold={threshold} />
+  const batch = useContext(EdgeBatchCtx)
+  const ref = useRef<THREE.Group>(null)
+  const c = ghost ? '#ededed' : color
+  useLayoutEffect(() => {
+    const parent = ref.current?.parent
+    if (!batch || !(parent instanceof THREE.Mesh)) return
+    return batch.add({ obj: parent, color: c, threshold, geo: null, mw: new THREE.Matrix4() })
+  }, [batch, c, threshold])
+  return <group ref={ref} />
 }
 
 function angleOf(u: [number, number]) {
@@ -221,7 +358,10 @@ function useEscalatorGeometry(s: Stair, upperRails: boolean) {
       [run + 0.5, rise + h - 0.6],
     ].map(([x, y]) => new THREE.Vector3(x, y, 0))
     const curve = new THREE.CatmullRomCurve3(pts, false, 'centripetal')
-    const rail = new THREE.TubeGeometry(curve, 160, 0.11, 8, false)
+    // 호 길이 균등 분할은 긴 직선부에 분할을 낭비하고 짧은 말림부를 각지게 만든다.
+    // 제어점 구간마다 같은 수로 나누면 삼각형은 1/3로 줄고 말림부는 더 둥글다
+    curve.getUtoTmapping = (u: number) => u
+    const rail = new THREE.TubeGeometry(curve, (pts.length - 1) * 6, 0.11, 8, false)
     return { lane, laneW, side, divider, rail, run, rise }
   }, [s, upperRails])
 }
@@ -631,7 +771,8 @@ function CameraRig({ layout, focus }: { layout: StationLayout; focus: V3[] | nul
     ctrl.target.lerpVectors(a.fromT, a.toT, e)
     ctrl.update()
     if (a.t >= 1) anim.current = null
-  })
+    // 컨트롤처럼 먼저 실행해 같은 프레임의 라벨이 움직인 카메라 기준으로 놓이게 한다
+  }, -1)
   return null
 }
 
@@ -765,44 +906,55 @@ export default function StationScene({ layout, path, activeExit, activeDir, acti
   const camFocus = path ? (activeStep != null && path.steps[activeStep] ? path.steps[activeStep].points : path.points) : null
   return (
     <div className="scene-wrap">
-      <Canvas dpr={[1, 2]} camera={{ fov: 40, near: 2, far: 6000 }} gl={{ antialias: true }} onCreated={({ gl }) => gl.setClearColor('#ffffff')}>
-        <ambientLight intensity={2.1} />
-        <directionalLight position={[60, 120, 80]} intensity={1.3} />
-        <OrbitControls makeDefault enableDamping dampingFactor={0.12} maxDistance={ringR * 8} minDistance={8} />
-        <CameraRig layout={layout} focus={camFocus} />
-        {/* 지상면: 격자선과 외곽선만 */}
-        <gridHelper args={[ringR * 2, Math.round((ringR * 2) / 10), '#e6e6e6', '#f0f0f0']} />
-        <Line
-          points={Array.from({ length: 65 }, (_, i) => {
-            const a = (i / 64) * Math.PI * 2
-            return [Math.cos(a) * ringR, 0, Math.sin(a) * ringR] as [number, number, number]
-          })}
-          color="#d0d0d0"
-          lineWidth={1}
-        />
-        {layout.platforms.map((m) => (
-          <GhostCtx.Provider key={m.line.id} value={ghostLine(m.line.id)}>
-            <PlatformBlock m={m} />
-          </GhostCtx.Provider>
-        ))}
-        {layout.floors.map((f) => (
-          <GhostCtx.Provider key={f.y} value={!!inv && !inv.floors.includes(f.y)}>
-            <FloorBlock f={f} ghostConcourse={(line) => !!inv && (!inv.floors.includes(f.y) || !inv.concourses.includes(line))} />
-          </GhostCtx.Provider>
-        ))}
-        <GhostCtx.Provider value={!!inv && !inv.connector}>
-          {layout.connectors.map((c, i) => (
-            <StairMesh key={i} s={c.stair} upperRails={false} />
+      <Canvas
+        dpr={[1, 2]}
+        camera={{ fov: 40, near: 2, far: 6000 }}
+        gl={{ antialias: true }}
+        onCreated={({ gl }) => {
+          gl.setClearColor('#ffffff')
+          // 셰이더 컴파일 결과를 동기로 확인하지 않는다 (배포판에서 첫 화면의 메인 스레드 멈춤 방지)
+          gl.debug.checkShaderErrors = import.meta.env.DEV
+        }}
+      >
+        <EdgeBatch>
+          <ambientLight intensity={2.1} />
+          <directionalLight position={[60, 120, 80]} intensity={1.3} />
+          <OrbitControls makeDefault enableDamping dampingFactor={0.12} maxDistance={ringR * 8} minDistance={8} />
+          <CameraRig layout={layout} focus={camFocus} />
+          {/* 지상면: 격자선과 외곽선만 */}
+          <gridHelper args={[ringR * 2, Math.round((ringR * 2) / 10), '#e6e6e6', '#f0f0f0']} />
+          <Line
+            points={Array.from({ length: 65 }, (_, i) => {
+              const a = (i / 64) * Math.PI * 2
+              return [Math.cos(a) * ringR, 0, Math.sin(a) * ringR] as [number, number, number]
+            })}
+            color="#d0d0d0"
+            lineWidth={1}
+          />
+          {layout.platforms.map((m) => (
+            <GhostCtx.Provider key={m.line.id} value={ghostLine(m.line.id)}>
+              <PlatformBlock m={m} />
+            </GhostCtx.Provider>
           ))}
-        </GhostCtx.Provider>
-        {layout.exits.map((e) => (
-          <GhostCtx.Provider key={e.exit.ref} value={!!inv && !inv.exits.includes(e.exit.ref)}>
-            <ExitBlock e={e} active={activeExit === e.exit.ref} />
+          {layout.floors.map((f) => (
+            <GhostCtx.Provider key={f.y} value={!!inv && !inv.floors.includes(f.y)}>
+              <FloorBlock f={f} ghostConcourse={(line) => !!inv && (!inv.floors.includes(f.y) || !inv.concourses.includes(line))} />
+            </GhostCtx.Provider>
+          ))}
+          <GhostCtx.Provider value={!!inv && !inv.connector}>
+            {layout.connectors.map((c, i) => (
+              <StairMesh key={i} s={c.stair} upperRails={false} />
+            ))}
           </GhostCtx.Provider>
-        ))}
-        <Trains layout={layout} hidden={ghostLine} />
-        {path && <PathView path={path} activeStep={activeStep} />}
-        <AnchorProjector anchors={anchors} registry={registry} />
+          {layout.exits.map((e) => (
+            <GhostCtx.Provider key={e.exit.ref} value={!!inv && !inv.exits.includes(e.exit.ref)}>
+              <ExitBlock e={e} active={activeExit === e.exit.ref} />
+            </GhostCtx.Provider>
+          ))}
+          <Trains layout={layout} hidden={ghostLine} />
+          {path && <PathView path={path} activeStep={activeStep} />}
+          <AnchorProjector anchors={anchors} registry={registry} />
+        </EdgeBatch>
       </Canvas>
       <AnchorLayer anchors={anchors} registry={registry} />
     </div>
