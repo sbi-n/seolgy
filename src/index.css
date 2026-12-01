@@ -576,6 +576,14 @@ textarea {
   color: var(--muted);
 }
 
+/* 실시간 열차의 행선지 (갈림목이 있는 방향에서 어느 열차인지 구분) */
+.arr-term {
+  font-weight: 500;
+  font-size: 12px;
+  color: var(--fg);
+  margin-left: 6px;
+}
+
 /* 칩 */
 .exit-chips {
   display: flex;
@@ -758,6 +766,20 @@ textarea {
   font-size: 12.5px;
   color: var(--muted);
   margin-top: 2px;
+}
+
+/* 갈림목: 같은 방향이지만 도중에 갈라지는 열차 */
+.leg-warn {
+  font-size: 12.5px;
+  color: var(--fg);
+  margin-top: 4px;
+  padding-left: 8px;
+  border-left: 2px solid var(--line-strong);
+}
+
+/* 마지막 도보 (노선 선 없이) */
+.leg-walk {
+  border-left-color: transparent;
 }
 
 .leg-stops {

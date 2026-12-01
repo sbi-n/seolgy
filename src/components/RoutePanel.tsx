@@ -1,7 +1,7 @@
 import { getLine, getStation, nameOnLine } from '../data/network'
 import { estimateArrivals, formatClock } from '../lib/arrivals'
 import type { Route, RoutePref } from '../lib/routing'
-import { directionLabel, terminalLabel } from '../lib/topology'
+import { directionLabel, legService, terminalLabel, terminalsText } from '../lib/topology'
 import SearchBox from './SearchBox'
 import { Icon, LineBadge } from './ui'
 
@@ -79,19 +79,33 @@ export default function RoutePanel(p: Props) {
               const line = getLine(leg.line)
               const start = getStation(leg.stations[0])
               const end = getStation(leg.stations[leg.stations.length - 1])
-              const tr = i > 0 ? route.transfers[i - 1] : null
+              const tr = leg.before
               const next = leg.direction ? estimateArrivals(leg.direction, now, 1)?.[0] : null
+              // 갈림목을 지나는 구간: 탈 열차(행선지)와 도중에 갈라지는 열차
+              const sv = legService(leg.line, leg.stations)
+              const names = (ids: string[]) => ids.map((id) => nameOnLine(getStation(id), leg.line)).join('·')
+              const board = sv ? terminalsText(sv.ok, leg.line) : leg.direction ? terminalLabel(leg.direction) : ''
               return (
                 <li key={i} className="leg" style={{ ['--c' as string]: line.color }}>
                   {tr && (
                     <div className="transfer-box">
                       <Icon name={tr.kind === 'walk' ? 'walk' : 'transfer'} size={16} />
                       <span>
-                        {tr.kind === 'walk' ? `${getStation(tr.station).name} → ${getStation(tr.toStation).name} 도보` : `${getStation(tr.station).name}에서 환승`} · 약 {Math.round(tr.walkMinutes)}분
+                        {tr.kind === 'walk'
+                          ? `${getStation(tr.station).name} → ${getStation(tr.toStation).name} 도보`
+                          : tr.kind === 'same'
+                            ? `${getStation(tr.station).name}에서 같은 노선 다른 열차로 갈아타기`
+                            : `${getStation(tr.station).name}에서 환승`}{' '}
+                        · 약 {Math.round(tr.walkMinutes)}분
                       </span>
                       {tr.kind === 'transfer' && (
                         <button className="link" onClick={() => p.onOpenTransfer(tr.station, tr.fromLine, leg.direction?.key ?? null)}>
                           3D 환승 경로
+                        </button>
+                      )}
+                      {tr.kind === 'same' && (
+                        <button className="link" onClick={() => p.onOpenBoarding(tr.station, leg.direction?.key ?? null)}>
+                          3D 타는 곳
                         </button>
                       )}
                     </div>
@@ -102,9 +116,14 @@ export default function RoutePanel(p: Props) {
                       <b>{nameOnLine(start, leg.line)}</b> 승차
                       <div className="leg-sub">
                         {leg.direction ? directionLabel(leg.direction) : ''}
-                        {leg.direction && terminalLabel(leg.direction) ? ` · ${terminalLabel(leg.direction)}` : ''}
+                        {board ? ` · ${board}` : ''}
                         {next ? ` · ${next.seconds < 45 ? '곧 도착' : `${Math.round(next.seconds / 60)}분 후 도착`}` : ''}
                       </div>
+                      {sv && sv.avoid.length > 0 && (
+                        <div className="leg-warn">
+                          {names(sv.avoid)}행은 {names(sv.splits)}에서 다른 곳으로 갈라져요
+                        </div>
+                      )}
                     </div>
                     {i === 0 && (
                       <button className="link" onClick={() => p.onOpenBoarding(start.id, leg.direction?.key ?? null)}>
@@ -123,11 +142,21 @@ export default function RoutePanel(p: Props) {
                     </ul>
                   </details>
                   <div className="leg-end">
-                    <b>{nameOnLine(end, leg.line)}</b> {i === route.legs.length - 1 ? '하차 (도착)' : '하차'}
+                    <b>{nameOnLine(end, leg.line)}</b> {i === route.legs.length - 1 && !route.finalWalk ? '하차 (도착)' : '하차'}
                   </div>
                 </li>
               )
             })}
+            {route.finalWalk && (
+              <li className="leg leg-walk">
+                <div className="transfer-box">
+                  <Icon name="walk" size={16} />
+                  <span>
+                    {getStation(route.finalWalk.station).name} → {getStation(route.finalWalk.toStation).name} 도보 · 약 {Math.round(route.finalWalk.walkMinutes)}분 (도착)
+                  </span>
+                </div>
+              </li>
+            )}
           </ol>
           <p className="note">소요 시간은 역간 거리·배차 간격 기반 추정치이며 급행·지연은 반영하지 않습니다.</p>
         </>

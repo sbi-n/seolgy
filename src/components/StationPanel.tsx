@@ -17,6 +17,8 @@ export function ArrivalCell({ dir, now, realtime }: { dir: Direction; now: Date;
           return (
             <span key={i} className={i === 0 ? 'arr-1' : 'arr-2'}>
               {secs != null ? (secs < 45 ? '곧 도착' : `${Math.round(secs / 60)}분 후`) : r.message}
+              {/* 갈림목이 있는 방향이면 행선지로 어느 열차인지 구분한다 */}
+              {r.terminalName && <small className="arr-term">{r.terminalName.replace(/행$/, '')}행</small>}
               {i === 0 && <em className="live">실시간</em>}
             </span>
           )
