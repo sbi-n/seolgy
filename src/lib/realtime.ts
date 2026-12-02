@@ -19,6 +19,8 @@ export interface RealtimeItem {
   line: string
   towardName: string
   terminalName: string
+  /** 급행·ITX 등 (일반 열차면 빈 문자열) */
+  kind: string
   seconds: number | null
   message: string
   receivedAt: number
@@ -45,25 +47,36 @@ export async function fetchRealtime(stationName: string): Promise<RealtimeItem[]
     : `/seoul-api/${KEY}/json/realtimeStationArrival/0/40/${encodeURIComponent(name)}`
   const res = await fetch(url, { signal: AbortSignal.timeout(8000) })
   if (!res.ok) throw new Error(`realtime ${res.status}`)
-  const json = (await res.json()) as { realtimeArrivalList?: RawItem[] }
-  const items = (json.realtimeArrivalList ?? []).flatMap((r): RealtimeItem[] => {
+  const items = parseArrivals((await res.json()) as { realtimeArrivalList?: RawItem[] })
+  cache.set(name, { at: Date.now(), items })
+  return items
+}
+
+/** API 응답 -> 도착 목록. trainLineNm 예: '신창행 - 남영방면', '인천공항2터미널행 - 공덕방면 (급행)', '문산행 - 신촌(경의중앙선)방면' */
+export function parseArrivals(json: { realtimeArrivalList?: RawItem[] }): RealtimeItem[] {
+  return (json.realtimeArrivalList ?? []).flatMap((r): RealtimeItem[] => {
     const line = SUBWAY_ID[r.subwayId]
     if (!line) return []
-    const toward = (r.trainLineNm.split(' - ')[1] ?? '').replace(/방면$/, '').trim()
+    const part = (r.trainLineNm.split(' - ')[1] ?? '').trim()
+    // 끝에 붙는 '(급행)' 등은 열차 종류로 떼어 내고, 역 이름 안의 괄호('신촌(경의중앙선)')는 matchRealtime에서 처리
+    const kind = part.match(/\(([^)]*)\)\s*$/)?.[1] ?? ''
+    const toward = part
+      .replace(/\s*\([^)]*\)\s*$/, '')
+      .replace(/방면$/, '')
+      .trim()
     const secs = parseInt(r.barvlDt, 10)
     return [
       {
         line,
         towardName: toward,
         terminalName: r.bstatnNm,
+        kind,
         seconds: Number.isFinite(secs) && secs > 0 ? secs : null,
         message: r.arvlMsg2,
         receivedAt: Date.parse(r.recptnDt.replace(' ', 'T')) || Date.now(),
       },
     ]
   })
-  cache.set(name, { at: Date.now(), items })
-  return items
 }
 
 export function matchRealtime(items: RealtimeItem[], dir: Direction): RealtimeItem[] {
