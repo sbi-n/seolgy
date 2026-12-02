@@ -3,6 +3,7 @@ import { getLine, getStation, lineOrder } from '../data/network'
 import { boardingPath, exitPath, getLayout, transferPath, type StepIcon } from '../lib/stationLayout'
 import StationScene from './StationScene'
 import { useNow, useRealtime } from '../lib/hooks'
+import type { RealtimeItem } from '../lib/realtime'
 import { ArrivalCell } from './StationPanel'
 import { Icon, LineBadge, Sheet, type IconName } from './ui'
 
@@ -30,6 +31,66 @@ const STEP_ICON: Record<StepIcon, IconName> = {
   board: 'board',
   transfer: 'transfer',
   elevator: 'elevator',
+}
+
+type Layout = ReturnType<typeof getLayout>
+type DirOption = Layout['platforms'][number]['dirs'][number]
+
+/** 출구 고르기 (출발 출구·나갈 출구 공통) */
+function ExitPicker({ title, exits, value, onChange }: { title: string; exits: Layout['exits']; value: string | null; onChange: (ref: string) => void }) {
+  return (
+    <>
+      <h3 className="section-title">{title}</h3>
+      {exits.length ? (
+        <div className="exit-chips">
+          {exits.map((e) => (
+            <button key={e.exit.ref} className={`chip${value === e.exit.ref ? ' on' : ''}`} onClick={() => onChange(e.exit.ref)}>
+              {e.exit.ref}
+              {e.exit.elevator && <span className="ev">♿</span>}
+            </button>
+          ))}
+        </div>
+      ) : (
+        <p className="note">등록된 출구 정보가 없습니다.</p>
+      )}
+    </>
+  )
+}
+
+/** 노선 고르기 (타고 온 노선·내린 노선 공통) */
+function LinePicker({ title, lineIds, value, onChange }: { title: string; lineIds: string[]; value: string; onChange: (id: string) => void }) {
+  return (
+    <>
+      <h3 className="section-title">{title}</h3>
+      <div className="exit-chips">
+        {lineIds.map((l) => (
+          <button key={l} className={`chip line-chip${value === l ? ' on' : ''}`} onClick={() => onChange(l)}>
+            <LineBadge id={l} size="sm" /> {getLine(l).name}
+          </button>
+        ))}
+      </div>
+    </>
+  )
+}
+
+/** 방향 고르기 + 도착 정보 (타는 방향·갈아탈 방향 공통) */
+function DirPicker({ title, dirs, value, onChange, now, realtime }: { title: string; dirs: DirOption[]; value: string | null; onChange: (key: string) => void; now: Date; realtime: RealtimeItem[] | null }) {
+  return (
+    <>
+      <h3 className="section-title">{title}</h3>
+      <ul className="dir-list">
+        {dirs.map((d) => (
+          <li key={d.dir.key}>
+            <button className={`dir-row${value === d.dir.key ? ' on' : ''}`} onClick={() => onChange(d.dir.key)}>
+              <LineBadge id={d.dir.line} size="sm" />
+              <span className="dir-name">{d.label}</span>
+              <ArrivalCell dir={d.dir} now={now} realtime={realtime} />
+            </button>
+          </li>
+        ))}
+      </ul>
+    </>
+  )
 }
 
 export default function StationView({ stationId, init, onBack }: Props) {
@@ -179,93 +240,30 @@ export default function StationView({ stationId, init, onBack }: Props) {
 
         {mode === 'board' && (
           <>
-            {layout.exits.length > 0 && (
-              <>
-                <h3 className="section-title">출발 출구</h3>
-                <div className="exit-chips scroll">
-                  {layout.exits.map((e) => (
-                    <button key={e.exit.ref} className={`chip${exitRef === e.exit.ref ? ' on' : ''}`} onClick={() => setExitRef(e.exit.ref)}>
-                      {e.exit.ref}
-                      {e.exit.elevator && <span className="ev">♿</span>}
-                    </button>
-                  ))}
-                </div>
-              </>
-            )}
-            <h3 className="section-title">타는 방향</h3>
-            <ul className="dir-list">
-              {allDirs.map((d) => (
-                <li key={d.dir.key}>
-                  <button className={`dir-row${dirKey === d.dir.key ? ' on' : ''}`} onClick={() => setDirKey(d.dir.key)}>
-                    <LineBadge id={d.dir.line} size="sm" />
-                    <span className="dir-name">{d.label}</span>
-                    <ArrivalCell dir={d.dir} now={now} realtime={realtime} />
-                  </button>
-                </li>
-              ))}
-            </ul>
+            <ExitPicker title="출발 출구" exits={layout.exits} value={exitRef} onChange={setExitRef} />
+            <DirPicker title="타는 방향" dirs={allDirs} value={dirKey} onChange={setDirKey} now={now} realtime={realtime} />
           </>
         )}
 
         {mode === 'transfer' && (
           <>
-            <h3 className="section-title">타고 온 노선</h3>
-            <div className="exit-chips">
-              {lineIds.map((l) => (
-                <button
-                  key={l}
-                  className={`chip line-chip${fromLine === l ? ' on' : ''}`}
-                  onClick={() => {
-                    setFromLine(l)
-                    if (allDirs.find((d) => d.dir.key === dirKey)?.dir.line === l) setDirKey(allDirs.find((d) => d.dir.line !== l)?.dir.key ?? null)
-                  }}
-                >
-                  <LineBadge id={l} size="sm" /> {getLine(l).name}
-                </button>
-              ))}
-            </div>
-            <h3 className="section-title">갈아탈 방향</h3>
-            <ul className="dir-list">
-              {transferTargets.map((d) => (
-                <li key={d.dir.key}>
-                  <button className={`dir-row${dirKey === d.dir.key ? ' on' : ''}`} onClick={() => setDirKey(d.dir.key)}>
-                    <LineBadge id={d.dir.line} size="sm" />
-                    <span className="dir-name">{d.label}</span>
-                    <ArrivalCell dir={d.dir} now={now} realtime={realtime} />
-                  </button>
-                </li>
-              ))}
-            </ul>
+            <LinePicker
+              title="타고 온 노선"
+              lineIds={lineIds}
+              value={fromLine}
+              onChange={(l) => {
+                setFromLine(l)
+                if (allDirs.find((d) => d.dir.key === dirKey)?.dir.line === l) setDirKey(allDirs.find((d) => d.dir.line !== l)?.dir.key ?? null)
+              }}
+            />
+            <DirPicker title="갈아탈 방향" dirs={transferTargets} value={dirKey} onChange={setDirKey} now={now} realtime={realtime} />
           </>
         )}
 
         {mode === 'exit' && (
           <>
-            {multi && (
-              <>
-                <h3 className="section-title">내린 노선</h3>
-                <div className="exit-chips">
-                  {lineIds.map((l) => (
-                    <button key={l} className={`chip line-chip${fromLine === l ? ' on' : ''}`} onClick={() => setFromLine(l)}>
-                      <LineBadge id={l} size="sm" /> {getLine(l).name}
-                    </button>
-                  ))}
-                </div>
-              </>
-            )}
-            <h3 className="section-title">나갈 출구</h3>
-            {layout.exits.length ? (
-              <div className="exit-chips">
-                {layout.exits.map((e) => (
-                  <button key={e.exit.ref} className={`chip${exitRef === e.exit.ref ? ' on' : ''}`} onClick={() => setExitRef(e.exit.ref)}>
-                    {e.exit.ref}
-                    {e.exit.elevator && <span className="ev">♿</span>}
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <p className="note">등록된 출구 정보가 없습니다.</p>
-            )}
+            {multi && <LinePicker title="내린 노선" lineIds={lineIds} value={fromLine} onChange={setFromLine} />}
+            <ExitPicker title="나갈 출구" exits={layout.exits} value={exitRef} onChange={setExitRef} />
           </>
         )}
         <p className="note disclaimer">

@@ -591,17 +591,6 @@ textarea {
   gap: 6px;
 }
 
-.exit-chips.scroll {
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  scrollbar-width: none;
-  padding-bottom: 2px;
-}
-
-.exit-chips.scroll::-webkit-scrollbar {
-  display: none;
-}
-
 .chip {
   display: inline-flex;
   align-items: center;
