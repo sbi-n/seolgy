@@ -14,13 +14,15 @@ function realtimeWhen(r: RealtimeItem, now: Date): string {
 }
 
 /** 방향 하나의 다음 열차들 (실시간 키가 있으면 실시간 우선).
- *  갈림목을 앞둔 방향(행선지가 여러 개)은 행선지가 섞여 오므로 실시간 열차를 4대까지 보여 준다 */
+ *  행선지가 섞여 오는 방향(갈림목을 앞둔 방향, 또는 청량리·소요산·용산행처럼 도중에 끝나는 열차가 섞인 방향)은
+ *  어느 열차를 탈지 고를 수 있게 실시간 열차를 4대까지 보여 준다 */
 export function ArrivalCell({ dir, now, realtime }: { dir: Direction; now: Date; realtime: RealtimeItem[] | null }) {
   const rt = realtime ? matchRealtime(realtime, dir) : []
   if (rt.length) {
+    const mixed = dir.terminals.length > 1 || new Set(rt.map((r) => `${r.terminalName}|${r.kind}`)).size > 1
     return (
       <span className="arr">
-        {rt.slice(0, dir.terminals.length > 1 ? 4 : 2).map((r, i) => {
+        {rt.slice(0, mixed ? 4 : 2).map((r, i) => {
           return (
             <span key={i} className={i === 0 ? 'arr-1' : 'arr-2'}>
               {realtimeWhen(r, now)}
