@@ -4,7 +4,7 @@ import { boardingPath, exitPath, getLayout, transferPath, type StepIcon } from '
 import StationScene from './StationScene'
 import { useNow, useRealtime } from '../lib/hooks'
 import type { RealtimeItem } from '../lib/realtime'
-import { terminalLabel } from '../lib/topology'
+import { directionEntries } from '../lib/dirEntries'
 import { ArrivalCell } from './StationPanel'
 import { Icon, LineBadge, Sheet, type IconName } from './ui'
 
@@ -80,18 +80,20 @@ function DirPicker({ title, dirs, value, onChange, now, realtime }: { title: str
     <>
       <h3 className="section-title">{title}</h3>
       <ul className="dir-list">
-        {dirs.map((d) => (
-          <li key={d.dir.key}>
-            <button className={`dir-row${value === d.dir.key ? ' on' : ''}`} onClick={() => onChange(d.dir.key)}>
-              <LineBadge id={d.dir.line} size="sm" />
-              <span className="dir-name">
-                {d.label}
-                {terminalLabel(d.dir) && <small>{terminalLabel(d.dir)}</small>}
-              </span>
-              <ArrivalCell dir={d.dir} now={now} realtime={realtime} />
-            </button>
-          </li>
-        ))}
+        {dirs.flatMap((d) =>
+          directionEntries(d.dir, realtime).map((e) => (
+            <li key={e.key}>
+              <button className={`dir-row${value === d.dir.key ? ' on' : ''}${e.branch ? ' branch' : ''}`} onClick={() => onChange(d.dir.key)}>
+                <LineBadge id={d.dir.line} size="sm" />
+                <span className="dir-name">
+                  {e.title}
+                  {e.sub && <small>{e.sub}</small>}
+                </span>
+                <ArrivalCell entry={e} now={now} />
+              </button>
+            </li>
+          )),
+        )}
       </ul>
     </>
   )

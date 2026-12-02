@@ -89,13 +89,20 @@ export function shuttleSegments(lineId: string): LineSegment[] {
  *  - 셔틀 구간 안(갈림역 제외)에서 본선 쪽으로 나가면 그 셔틀의 끝 역 (예: 광명 -> 영등포)
  *  - 하루 몇 회뿐인 말단은 구간 밖에서 볼 때 주요 종착역으로 (예: 임진강 -> 문산). dest가 그 말단 안이면 그대로 */
 export function endsToward(lineId: string, a: string, b: string, dest?: string): string[] {
+  const out: string[] = []
+  for (const t of terminalsToward(lineId, a, b, dest)) if (!out.includes(t.shown)) out.push(t.shown)
+  return out
+}
+
+/** endsToward 의 자세한 버전: 실제 노선 끝(raw)과 표시할 종착역(shown) */
+function terminalsToward(lineId: string, a: string, b: string, dest?: string): { raw: string; shown: string }[] {
   const line = getLine(lineId)
   const reach = reachFrom(lineId, a, b)
   for (const g of line.segments ?? []) {
     if (!g.runsTo || !g.stations.includes(a) || isSegmentJunction(lineId, g, a)) continue
-    if ([...reach.stations].some((x) => !g.stations.includes(x))) return [g.runsTo]
+    if ([...reach.stations].some((x) => !g.stations.includes(x))) return [{ raw: g.runsTo, shown: g.runsTo }]
   }
-  const out: string[] = []
+  const out: { raw: string; shown: string }[] = []
   for (const t of reach.terminals) {
     const g = (line.segments ?? []).find((x) => x.main && x.stations.includes(t))
     let shown = t
@@ -104,9 +111,67 @@ export function endsToward(lineId: string, a: string, b: string, dest?: string):
       // 구간 안에 있거나, 구간으로 들어가는 역(main 자신)이거나, 목적지가 구간 안이면 실제 끝 역
       if (!inside(a) && !inside(dest) && a !== g.main) shown = g.main
     }
-    if (!out.includes(shown)) out.push(shown)
+    // 주요 종착역으로 바뀌지 않은 셔틀 구간 끝은 셔틀이 다니는 범위 안에서만 탈 수 있다 (서울역에는 광명행이 없다)
+    const shuttle = (line.segments ?? []).find((x) => x.runsTo && x.stations.includes(t) && !isSegmentJunction(lineId, x, t))
+    if (shown === t && shuttle && !serviceRange(lineId, shuttle).has(a)) continue
+    out.push({ raw: t, shown })
   }
   return out
+}
+
+/** a -> b 로 출발한 열차가 target 까지 지나는 역들 (b 부터 target 까지). 갈 수 없으면 null */
+export function pathToward(lineId: string, a: string, b: string, target: string): string[] | null {
+  const seen = new Set<string>()
+  const walk = (p: string, s: string): string[] | null => {
+    if (s === target) return [s]
+    const k = `${p}>${s}`
+    if (seen.has(k)) return null
+    seen.add(k)
+    for (const n of lineNeighbors(lineId, s)) {
+      if (!canContinue(lineId, p, s, n)) continue
+      const rest = walk(s, n)
+      if (rest) return [s, ...rest]
+    }
+    return null
+  }
+  return walk(a, b)
+}
+
+/** 갈림목 앞 방향을 행선지별로 나눈 갈래 */
+export interface BranchGroup {
+  /** 표시할 종착역 */
+  end: string
+  /** 이 역(포함)부터 그 종착역까지 지나는 역들 */
+  path: string[]
+  /** 이 갈래에만 있는 역 (다른 갈래와 겹치지 않는 부분). 실시간 열차를 갈래에 나눌 때 쓴다 */
+  own: Set<string>
+}
+
+/** 방향에 행선지가 둘 이상이면(갈림목을 앞둔 방향) 갈래 목록, 아니면 null */
+export function branchGroups(d: Direction): BranchGroup[] | null {
+  if (d.loopLabel) return null
+  const ts = terminalsToward(d.line, d.station, d.next)
+  const ends = [...new Set(ts.map((t) => t.shown))]
+  if (ends.length < 2) return null
+  const groups = ends.map((end) => {
+    const stations = new Set<string>()
+    let path: string[] = [d.station]
+    for (const t of ts.filter((x) => x.shown === end)) {
+      const p = pathToward(d.line, d.station, d.next, t.raw)
+      if (!p) continue
+      p.forEach((x) => stations.add(x))
+      if (p.length + 1 > path.length) path = [d.station, ...p]
+    }
+    // 표시 종착역이 실제 끝보다 앞이면(main) 그 역까지만
+    const cut = path.indexOf(end)
+    if (cut > 0) path = path.slice(0, cut + 1)
+    return { end, path, stations }
+  })
+  return groups.map((g) => ({
+    end: g.end,
+    path: g.path,
+    own: new Set([...g.stations].filter((x) => !groups.some((o) => o !== g && o.stations.has(x)))),
+  }))
 }
 
 const isLoopPath = (line: Line, pi: number) => !!line.loop && pi === 0
@@ -381,4 +446,13 @@ export function allEdges(): { line: string; a: string; b: string }[] {
     }
   }
   return out
+}
+
+/** 이 노선에서 이름이 name 인 역 id ('서울'/'서울역'처럼 표기가 달라도 찾는다) */
+export function findOnLine(lineId: string, name: string): string | null {
+  const want = normStationName(name)
+  for (const id of lineNet(getLine(lineId)).nb.keys()) {
+    if (normStationName(nameOnLine(getStation(id), lineId)) === want || normStationName(getStation(id).name) === want) return id
+  }
+  return null
 }

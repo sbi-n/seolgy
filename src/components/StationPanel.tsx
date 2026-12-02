@@ -1,9 +1,10 @@
 import { useMemo } from 'react'
 import { getLine, getStation, lineOrder } from '../data/network'
-import { dirFrequency, formatFrequency, serviceState } from '../lib/arrivals'
+import { formatFrequency, legFrequency, serviceState } from '../lib/arrivals'
 import { useNow, useRealtime } from '../lib/hooks'
-import { matchRealtime, type RealtimeItem } from '../lib/realtime'
-import { directionLabel, directionsAt, terminalLabel, type Direction } from '../lib/topology'
+import { directionEntries, type DirEntry } from '../lib/dirEntries'
+import type { RealtimeItem } from '../lib/realtime'
+import { directionsAt } from '../lib/topology'
 import { Icon, LineBadge } from './ui'
 
 /** 실시간 열차 위치 문구: 남은 시간을 모르면 '[10]번째 전역 (회기)' -> '10번째 전역 (회기)' */
@@ -13,33 +14,29 @@ function realtimeWhen(r: RealtimeItem, now: Date): string {
   return r.message.replace(/\[(\d+)\]/, '$1')
 }
 
-/** 방향 하나의 다음 열차들 (실시간 키가 있으면 실시간 우선).
- *  행선지가 섞여 오는 방향(갈림목을 앞둔 방향, 또는 청량리·소요산·용산행처럼 도중에 끝나는 열차가 섞인 방향)은
- *  어느 열차를 탈지 고를 수 있게 실시간 열차를 4대까지 보여 준다 */
-export function ArrivalCell({ dir, now, realtime }: { dir: Direction; now: Date; realtime: RealtimeItem[] | null }) {
-  const rt = realtime ? matchRealtime(realtime, dir) : []
+/** 도착 정보 한 줄의 오른쪽: 실시간 열차가 있으면 열차별 시간·행선지, 없으면 평균 배차 간격 (시각을 지어내지 않는다).
+ *  갈래로 나뉘지 않은 방향에 행선지가 섞여 오면(도중에 끝나는 열차) 실시간 열차를 4대까지 보여 준다 */
+export function ArrivalCell({ entry, now }: { entry: DirEntry; now: Date }) {
+  const { dir } = entry
+  const rt = entry.realtime ?? []
   if (rt.length) {
-    const mixed = dir.terminals.length > 1 || new Set(rt.map((r) => `${r.terminalName}|${r.kind}`)).size > 1
+    const mixed = !entry.branch && (dir.terminals.length > 1 || new Set(rt.map((r) => `${r.terminalName}|${r.kind}`)).size > 1)
     return (
       <span className="arr">
-        {rt.slice(0, mixed ? 4 : 2).map((r, i) => {
-          return (
-            <span key={i} className={i === 0 ? 'arr-1' : 'arr-2'}>
-              {realtimeWhen(r, now)}
-              {/* 갈림목이 있는 방향이면 행선지로 어느 열차인지 구분한다 */}
-              {r.terminalName && (
-                <small className="arr-term">
-                  {r.terminalName.replace(/행$/, '')}행{r.kind ? ` ${r.kind}` : ''}
-                </small>
-              )}
-              {i === 0 && <em className="live">실시간</em>}
-            </span>
-          )
-        })}
+        {rt.slice(0, mixed ? 4 : 2).map((r, i) => (
+          <span key={i} className={i === 0 ? 'arr-1' : 'arr-2'}>
+            {realtimeWhen(r, now)}
+            {r.terminalName && (
+              <small className="arr-term">
+                {r.terminalName.replace(/행$/, '')}행{r.kind ? ` ${r.kind}` : ''}
+              </small>
+            )}
+            {i === 0 && <em className="live">실시간</em>}
+          </span>
+        ))}
       </span>
     )
   }
-  // 실시간 정보가 없으면 시각을 지어내지 않고 평균 배차 간격만 보여 준다
   if (getLine(dir.line).kind === 'highspeed')
     return (
       <span className="arr">
@@ -49,14 +46,16 @@ export function ArrivalCell({ dir, now, realtime }: { dir: Direction; now: Date;
     )
   const state = serviceState(now)
   if (state === 'closed') return <span className="arr muted">운행 시간 아님</span>
-  const f = dirFrequency(dir, now)
+  const f = legFrequency(dir.line, entry.path, now)
+  // 실시간 목록은 방향마다 가까운 열차 몇 대뿐이라, 이 갈래 열차가 없다고 안 오는 것은 아니다
+  const why = entry.dirHasRealtime ? '가까운 열차 정보 없음' : '실시간 정보 없음'
   return (
     <span className="arr">
       <span className="arr-1">
         {formatFrequency(f)}
         {(f.sparse || f.rare) && <em className="sparse">배차 드묾</em>}
       </span>
-      <span className="arr-2">{state === 'late' ? '막차 시간대 · 실시간 정보 없음' : '실시간 정보 없음'}</span>
+      <span className="arr-2">{state === 'late' ? `막차 시간대 · ${why}` : why}</span>
     </span>
   )
 }
@@ -115,15 +114,17 @@ export default function StationPanel({ stationId, onClose, onOpen3D, onSetFrom, 
               <span>{getLine(id).name}</span>
             </div>
             <ul>
-              {dirs.map((d) => (
-                <li key={d.key} className="arr-row">
-                  <span className="arr-dir">
-                    {directionLabel(d)}
-                    {terminalLabel(d) && <small>{terminalLabel(d)}</small>}
-                  </span>
-                  <ArrivalCell dir={d} now={now} realtime={realtime} />
-                </li>
-              ))}
+              {dirs
+                .flatMap((d) => directionEntries(d, realtime))
+                .map((e) => (
+                  <li key={e.key} className={`arr-row${e.branch ? ' branch' : ''}`}>
+                    <span className="arr-dir">
+                      {e.title}
+                      {e.sub && <small>{e.sub}</small>}
+                    </span>
+                    <ArrivalCell entry={e} now={now} />
+                  </li>
+                ))}
             </ul>
           </li>
         ))}
