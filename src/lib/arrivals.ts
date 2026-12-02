@@ -1,5 +1,5 @@
 import { getLine, type Line } from '../data/network'
-import { rideMinutes, type Direction } from './topology'
+import { rideMinutes, segmentOf, type Direction } from './topology'
 
 // 시간표 데이터가 없으므로 노선별 배차 간격과 역간 주행 시간으로 도착 시각을 추정한다.
 export const SERVICE_START = 5 * 60 + 30 // 05:30 첫차 출발
@@ -15,10 +15,66 @@ function serviceMinutes(d: Date): number {
   return m < 60 ? m + 1440 : m
 }
 
-export function headwayAt(line: Line, m: number): number {
+const isPeak = (m: number) => {
   const h = (m % 1440) / 60
-  const peak = (h >= 7 && h < 9) || (h >= 18 && h < 20)
-  return peak ? line.headway[0] : line.headway[1]
+  return (h >= 7 && h < 9) || (h >= 18 && h < 20)
+}
+
+/** [출퇴근, 평시] 배차 중 m(하루 중 분) 시각의 값 */
+export function pickHeadway(h: [number, number], m: number): number {
+  return isPeak(m) ? h[0] : h[1]
+}
+
+export function headwayAt(line: Line, m: number): number {
+  return pickHeadway(line.headway, m)
+}
+
+/** 배차 정보: 지선·말단처럼 드문 구간은 그 구간 값 */
+export interface Frequency {
+  /** 평균 배차 간격(분) */
+  minutes: number
+  /** 하루 몇 회뿐인 구간의 안내 문구 */
+  rare?: string
+  /** 20분 이상 간격 (본선보다 확연히 드묾) */
+  sparse: boolean
+}
+
+/** 선로 a-b 를 지나는 열차의 배차 */
+export function edgeFrequency(lineId: string, a: string, b: string, m: number): Frequency {
+  const line = getLine(lineId)
+  const g = segmentOf(line, a, b)
+  const minutes = g?.headway ? pickHeadway(g.headway, m) : headwayAt(line, m)
+  return { minutes, ...(g?.rare ? { rare: g.rare } : {}), sparse: minutes >= 20 }
+}
+
+/** 방향(이 역에서 다음 역으로) 열차의 배차 */
+export function dirFrequency(dir: Direction, now: Date): Frequency {
+  return edgeFrequency(dir.line, dir.station, dir.next, serviceMinutes(now))
+}
+
+/** 한 번에 타고 가는 구간의 배차: 지나는 선로 중 가장 드문 곳 (그 구간까지 가는 열차만 탈 수 있으므로) */
+export function legFrequency(lineId: string, legStations: string[], now: Date): Frequency {
+  const m = serviceMinutes(now)
+  let worst: Frequency | null = null
+  for (let i = 0; i < legStations.length - 1; i++) {
+    const f = edgeFrequency(lineId, legStations[i], legStations[i + 1], m)
+    if (!worst || f.minutes > worst.minutes) worst = f
+  }
+  return worst ?? { minutes: headwayAt(getLine(lineId), m), sparse: false }
+}
+
+/** 운행 시간대: 노선마다 첫차·막차가 달라 정확히는 모르므로 넓게 잡는다 */
+export function serviceState(now: Date): 'open' | 'late' | 'closed' {
+  const m = minutesOfDay(now)
+  if (m >= 60 && m < 5 * 60) return 'closed'
+  if (m < 60) return 'late'
+  return 'open'
+}
+
+/** '약 5분 간격' / '평일 하루 2회·주말 4회' */
+export function formatFrequency(f: Frequency): string {
+  if (f.rare) return f.rare
+  return `약 ${f.minutes < 10 ? Math.round(f.minutes * 2) / 2 : Math.round(f.minutes)}분 간격`
 }
 
 function hash(s: string): number {
@@ -58,7 +114,7 @@ export function estimateArrivals(dir: Direction, now: Date, count = 2): Arrival[
   const cum = cumulative(line, dir.sequence)
   const offset = cum[dir.index]
   const t = serviceMinutes(now)
-  const h = headwayAt(line, t)
+  const h = edgeFrequency(line.id, dir.station, dir.next, t).minutes
   const phase = hash(`${dir.line}|${dir.sequence[0]}|${dir.sequence[dir.sequence.length - 1]}`) * h
   const base = SERVICE_START + phase + offset
   const last = SERVICE_END + phase + offset
@@ -83,18 +139,6 @@ function stationsAway(cum: number[], idx: number, minutes: number): number {
     n++
   }
   return n
-}
-
-export function formatArrival(a: Arrival): string {
-  if (a.seconds < 45) return '곧 도착'
-  const m = Math.round(a.seconds / 60)
-  return `${m}분 후`
-}
-
-export function formatAway(a: Arrival): string {
-  if (a.seconds < 45) return '진입'
-  if (a.stationsAway === 0) return '전역 출발'
-  return `${a.stationsAway + 1}번째 전역`
 }
 
 export function formatClock(d: Date): string {

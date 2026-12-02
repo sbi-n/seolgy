@@ -1,5 +1,5 @@
 import { getLine, getStation, nameOnLine } from '../data/network'
-import { estimateArrivals, formatClock } from '../lib/arrivals'
+import { formatClock, formatFrequency, legFrequency } from '../lib/arrivals'
 import type { Route, RoutePref } from '../lib/routing'
 import { directionLabel, legService, terminalLabel, terminalsText } from '../lib/topology'
 import SearchBox from './SearchBox'
@@ -20,6 +20,11 @@ interface Props {
   onOpenTransfer: (stationId: string, fromLine: string, toDirKey: string | null) => void
   onOpenBoarding: (stationId: string, dirKey: string | null) => void
   onFocusChange?: (f: boolean) => void
+  /** KTX·SRT 포함 */
+  highspeed: boolean
+  onHighspeed: (v: boolean) => void
+  /** 고속열차를 넣어야만 경로가 있는 경우 */
+  highspeedOnly: boolean
 }
 
 const fmtMin = (m: number) => {
@@ -54,14 +59,31 @@ export default function RoutePanel(p: Props) {
           최소 환승
         </button>
       </div>
+      <label className="check-row">
+        <input type="checkbox" checked={p.highspeed} onChange={(e) => p.onHighspeed(e.target.checked)} />
+        KTX·SRT 포함 <span className="muted">(예매·별도 요금)</span>
+      </label>
 
-      {p.from && p.to && !route && <p className="empty">경로를 찾을 수 없습니다.</p>}
+      {p.from && p.to && !route && (
+        <p className="empty">
+          {p.highspeedOnly ? (
+            <>
+              지하철·전철로 가는 경로가 없습니다.{' '}
+              <button className="link" onClick={() => p.onHighspeed(true)}>
+                KTX·SRT 포함해서 찾기
+              </button>
+            </>
+          ) : (
+            '경로를 찾을 수 없습니다.'
+          )}
+        </p>
+      )}
       {route && (
         <>
           <div className="summary">
             <div className="summary-time">{fmtMin(route.totalMinutes)}</div>
             <div className="summary-meta">
-              <span>도착 예정 {formatClock(route.arriveAt)}</span>
+              <span>예상 도착 {formatClock(route.arriveAt)}</span>
               <span>환승 {route.transfers.length}회</span>
               <span>{route.stops}개 역</span>
             </div>
@@ -80,11 +102,13 @@ export default function RoutePanel(p: Props) {
               const start = getStation(leg.stations[0])
               const end = getStation(leg.stations[leg.stations.length - 1])
               const tr = leg.before
-              const next = leg.direction ? estimateArrivals(leg.direction, now, 1)?.[0] : null
-              // 갈림목을 지나는 구간: 탈 열차(행선지)와 도중에 갈라지는 열차
+              const highspeedLeg = line.kind === 'highspeed'
+              const freq = legFrequency(leg.line, leg.stations, now)
+              // 갈림목을 지나는 구간: 탈 열차(행선지)와 도중에 갈라지는 열차.
+              // 갈림목이 없으면 열차마다 행선지가 달라도 다 탈 수 있으므로 '…행' 대신 종점 방면만
               const sv = legService(leg.line, leg.stations)
               const names = (ids: string[]) => ids.map((id) => nameOnLine(getStation(id), leg.line)).join('·')
-              const board = sv ? terminalsText(sv.ok, leg.line) : leg.direction ? terminalLabel(leg.direction) : ''
+              const board = sv ? terminalsText(sv.ok, leg.line, 3, sv.avoid.length ? '행' : ' 방면') : leg.direction ? terminalLabel(leg.direction) : ''
               return (
                 <li key={i} className="leg" style={{ ['--c' as string]: line.color }}>
                   {tr && (
@@ -117,7 +141,8 @@ export default function RoutePanel(p: Props) {
                       <div className="leg-sub">
                         {leg.direction ? directionLabel(leg.direction) : ''}
                         {board ? ` · ${board}` : ''}
-                        {next ? ` · ${next.seconds < 45 ? '곧 도착' : `${Math.round(next.seconds / 60)}분 후 도착`}` : ''}
+                        {highspeedLeg ? ' · 예매 필요' : ` · ${formatFrequency(freq)}`}
+                        {!highspeedLeg && (freq.sparse || freq.rare) && <em className="sparse">배차 드묾</em>}
                       </div>
                       {sv && sv.avoid.length > 0 && (
                         <div className="leg-warn">
@@ -158,7 +183,7 @@ export default function RoutePanel(p: Props) {
               </li>
             )}
           </ol>
-          <p className="note">소요 시간은 역간 거리·배차 간격 기반 추정치이며 급행·지연은 반영하지 않습니다.</p>
+          <p className="note">소요 시간은 역간 거리와 평균 배차 간격(기다리는 시간은 간격의 절반)으로 계산한 추정치이며, 시간표·급행·지연은 반영하지 않습니다.</p>
         </>
       )}
       {(!p.from || !p.to) && <p className="hint">지도에서 역을 누르거나 검색해서 출발역과 도착역을 고르세요.</p>}

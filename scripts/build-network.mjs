@@ -398,6 +398,27 @@ const lines = LINES.map((l) => ({
   ...(l.loop ? { loop: true } : {}),
   paths: l.paths.map((p) => p.map((n) => idOf(l.id, n)).filter(Boolean)),
   ...(l.oneWayPaths ? { oneWayPaths: l.oneWayPaths.map((p) => p.map((n) => idOf(l.id, n)).filter(Boolean)) } : {}),
+  ...(l.segments
+    ? {
+        segments: l.segments.map((g) => {
+          const ids = g.stations.map((n) => idOf(l.id, n))
+          if (ids.some((x) => !x)) throw new Error(`${l.id} segment: unknown station in ${g.stations.join(' ')}`)
+          const one = (n) => {
+            const id = idOf(l.id, n)
+            if (!id) throw new Error(`${l.id} segment: unknown station ${n}`)
+            return id
+          }
+          return {
+            stations: ids,
+            ...(g.headway ? { headway: g.headway } : {}),
+            ...(g.rare ? { rare: g.rare } : {}),
+            ...(g.runsTo ? { runsTo: one(g.runsTo) } : {}),
+            ...(g.main ? { main: one(g.main) } : {}),
+            ...(g.speed ? { speed: g.speed } : {}),
+          }
+        }),
+      }
+    : {}),
 }))
 
 const walkLinks = WALK_LINKS.map(([a, b, min]) => {

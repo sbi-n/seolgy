@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import { getLine, getStation, lineOrder } from '../data/network'
-import { estimateArrivals, formatArrival, formatAway } from '../lib/arrivals'
+import { dirFrequency, formatFrequency, serviceState } from '../lib/arrivals'
 import { useNow, useRealtime } from '../lib/hooks'
 import { matchRealtime, type RealtimeItem } from '../lib/realtime'
 import { directionLabel, directionsAt, terminalLabel, type Direction } from '../lib/topology'
@@ -39,15 +39,24 @@ export function ArrivalCell({ dir, now, realtime }: { dir: Direction; now: Date;
       </span>
     )
   }
-  const est = estimateArrivals(dir, now, 2)
-  if (!est) return <span className="arr muted">운행 종료</span>
+  // 실시간 정보가 없으면 시각을 지어내지 않고 평균 배차 간격만 보여 준다
+  if (getLine(dir.line).kind === 'highspeed')
+    return (
+      <span className="arr">
+        <span className="arr-1">예매 열차</span>
+        <span className="arr-2">시간표 확인</span>
+      </span>
+    )
+  const state = serviceState(now)
+  if (state === 'closed') return <span className="arr muted">운행 시간 아님</span>
+  const f = dirFrequency(dir, now)
   return (
     <span className="arr">
       <span className="arr-1">
-        {formatArrival(est[0])}
-        <em>{formatAway(est[0])}</em>
+        {formatFrequency(f)}
+        {(f.sparse || f.rare) && <em className="sparse">배차 드묾</em>}
       </span>
-      {est[1] && <span className="arr-2">다음 {formatArrival(est[1])}</span>}
+      <span className="arr-2">{state === 'late' ? '막차 시간대 · 실시간 정보 없음' : '실시간 정보 없음'}</span>
     </span>
   )
 }
@@ -96,7 +105,7 @@ export default function StationPanel({ stationId, onClose, onOpen3D, onSetFrom, 
         </button>
       </div>
       <h3 className="section-title">
-        <Icon name="clock" size={16} /> {realtime ? '실시간 도착 정보' : '예상 도착 시간'}
+        <Icon name="clock" size={16} /> 도착 정보
       </h3>
       <ul className="arrivals">
         {byLine.map(({ id, dirs }) => (
@@ -120,7 +129,9 @@ export default function StationPanel({ stationId, onClose, onOpen3D, onSetFrom, 
         ))}
       </ul>
       <p className="note">
-        {realtime ? '실시간 정보가 없는 노선은 배차 간격 기준 추정치입니다.' : '배차 간격과 역간 거리로 계산한 추정치입니다. 실제 시간표와 다를 수 있습니다.'}
+        {realtime
+          ? '실시간 정보가 없는 노선은 평균 배차 간격만 표시합니다. 정확한 시각은 시간표를 확인하세요.'
+          : '실시간 정보를 받지 못해 평균 배차 간격만 표시합니다. 정확한 시각은 시간표를 확인하세요.'}
       </p>
       <h3 className="section-title">출구</h3>
       {s.exits.length > 0 ? (

@@ -43,7 +43,11 @@ export default function App() {
   }, [sheetRect])
   const now = useNow(30_000)
 
-  const route = useMemo(() => (from && to ? findRoute(from, to, pref, now) : null), [from, to, pref, now])
+  // KTX·SRT는 예매·별도 요금이라 기본은 빼고, 사용자가 켜면 포함
+  const [highspeed, setHighspeed] = useState(false)
+  const route = useMemo(() => (from && to ? findRoute(from, to, pref, now, { highspeed }) : null), [from, to, pref, now, highspeed])
+  // 고속열차를 빼서 경로가 없을 때 '포함하면 있다'고 알려 주기 위한 확인
+  const routeWithHighspeed = useMemo(() => (from && to && !route && !highspeed ? findRoute(from, to, pref, now, { highspeed: true }) : null), [from, to, pref, now, highspeed, route])
 
   const flyTo = useCallback((ids: string[]) => setFly({ ids, nonce: Math.random() }), [])
 
@@ -197,6 +201,9 @@ export default function App() {
               setTo(from)
             }}
             onPref={setPref}
+            highspeed={highspeed}
+            onHighspeed={setHighspeed}
+            highspeedOnly={!!routeWithHighspeed}
             onClose={() => {
               setRouteMode(false)
               setExpanded(false)

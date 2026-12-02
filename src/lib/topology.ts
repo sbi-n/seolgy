@@ -1,4 +1,4 @@
-import { getLine, getStation, lines, nameOnLine, type Line } from '../data/network'
+import { getLine, getStation, lines, nameOnLine, type Line, type LineSegment } from '../data/network'
 import { distM } from './geo'
 
 /** 한 역에서 특정 노선의 진행 방향 */
@@ -24,7 +24,89 @@ const DETOUR = 1.1
 /** 인접 역 간 주행 시간(분) */
 export function rideMinutes(line: Line, a: string, b: string): number {
   const d = distM(getStation(a), getStation(b)) / 1000
-  return Math.max(1, (d * DETOUR * 60) / line.speed + line.dwell)
+  const speed = segmentOf(line, a, b)?.speed ?? line.speed
+  return Math.max(1, (d * DETOUR * 60) / speed + line.dwell)
+}
+
+// ---------- 운행 계통 보정 구간 (지선·말단 배차, 셔틀, 주요 종착역) ----------
+const segCache = new Map<string, Map<string, LineSegment>>()
+
+/** 선로 a-b 가 속한 보정 구간 (없으면 null) */
+export function segmentOf(line: Line, a: string, b: string): LineSegment | null {
+  let m = segCache.get(line.id)
+  if (!m) {
+    m = new Map()
+    for (const g of line.segments ?? []) {
+      const set = new Set(g.stations)
+      for (const p of [...line.paths, ...(line.oneWayPaths ?? [])])
+        for (let i = 0; i < p.length - 1; i++) if (set.has(p[i]) && set.has(p[i + 1])) m.set(`${p[i]}|${p[i + 1]}`, g).set(`${p[i + 1]}|${p[i]}`, g)
+    }
+    segCache.set(line.id, m)
+  }
+  return m.get(`${a}|${b}`) ?? null
+}
+
+/** 구간에서 본선과 맞닿는 역 (구간 밖 이웃이 있는 역) */
+function isSegmentJunction(lineId: string, g: LineSegment, id: string): boolean {
+  return g.stations.includes(id) && lineNeighbors(lineId, id).some((n) => !g.stations.includes(n))
+}
+
+/** 셔틀 구간(runsTo)에서 열차가 실제로 다니는 범위: 구간 + runsTo 까지 이어지는 역들 */
+const rangeCache = new Map<LineSegment, Set<string>>()
+export function serviceRange(lineId: string, g: LineSegment): Set<string> {
+  const hit = rangeCache.get(g)
+  if (hit) return hit
+  const range = new Set(g.stations)
+  if (g.runsTo) {
+    // runsTo 에서 구간까지 가장 짧은 길 (노선 이웃 따라 BFS)
+    const prev = new Map<string, string | null>([[g.runsTo, null]])
+    const q = [g.runsTo]
+    let hitId: string | null = null
+    while (q.length && !hitId) {
+      const a = q.shift()!
+      if (g.stations.includes(a)) {
+        hitId = a
+        break
+      }
+      for (const b of lineNeighbors(lineId, a))
+        if (!prev.has(b)) {
+          prev.set(b, a)
+          q.push(b)
+        }
+    }
+    for (let x = hitId; x; x = prev.get(x) ?? null) range.add(x)
+  }
+  rangeCache.set(g, range)
+  return range
+}
+
+/** 이 노선의 셔틀 구간들 */
+export function shuttleSegments(lineId: string): LineSegment[] {
+  return (getLine(lineId).segments ?? []).filter((g) => g.runsTo)
+}
+
+/** a -> b 로 가는 열차의 종착역 표시.
+ *  - 셔틀 구간 안(갈림역 제외)에서 본선 쪽으로 나가면 그 셔틀의 끝 역 (예: 광명 -> 영등포)
+ *  - 하루 몇 회뿐인 말단은 구간 밖에서 볼 때 주요 종착역으로 (예: 임진강 -> 문산). dest가 그 말단 안이면 그대로 */
+export function endsToward(lineId: string, a: string, b: string, dest?: string): string[] {
+  const line = getLine(lineId)
+  const reach = reachFrom(lineId, a, b)
+  for (const g of line.segments ?? []) {
+    if (!g.runsTo || !g.stations.includes(a) || isSegmentJunction(lineId, g, a)) continue
+    if ([...reach.stations].some((x) => !g.stations.includes(x))) return [g.runsTo]
+  }
+  const out: string[] = []
+  for (const t of reach.terminals) {
+    const g = (line.segments ?? []).find((x) => x.main && x.stations.includes(t))
+    let shown = t
+    if (g && g.main) {
+      const inside = (id?: string) => !!id && g.stations.includes(id) && id !== g.main
+      // 구간 안에 있거나, 구간으로 들어가는 역(main 자신)이거나, 목적지가 구간 안이면 실제 끝 역
+      if (!inside(a) && !inside(dest) && a !== g.main) shown = g.main
+    }
+    if (!out.includes(shown)) out.push(shown)
+  }
+  return out
 }
 
 const isLoopPath = (line: Line, pi: number) => !!line.loop && pi === 0
@@ -192,12 +274,16 @@ export interface LegService {
 
 export function legService(lineId: string, legStations: string[]): LegService | null {
   if (legStations.length < 2) return null
-  const first = reachFrom(lineId, legStations[0], legStations[1]).terminals
+  const dest = legStations[legStations.length - 1]
+  const first = endsToward(lineId, legStations[0], legStations[1], dest)
   if (!first.length) return null // 순환선
+  // 셔틀 구간에서 출발: 그 셔틀만 탄다
+  const shuttle = shuttleSegments(lineId).find((g) => first.length === 1 && first[0] === g.runsTo && g.stations.includes(legStations[0]))
+  if (shuttle) return { ok: first, avoid: [], splits: [] }
   let cur = first
   const splits: string[] = []
   for (let i = 1; i < legStations.length - 1; i++) {
-    const f = reachFrom(lineId, legStations[i], legStations[i + 1]).terminals
+    const f = endsToward(lineId, legStations[i], legStations[i + 1], dest)
     if (f.length < cur.length) splits.push(legStations[i])
     cur = f
   }
@@ -231,7 +317,7 @@ export function directionsAt(stationId: string, lineId?: string): Direction[] {
     const push = (d: Omit<Direction, 'key' | 'line' | 'station' | 'terminal' | 'terminals'>) => {
       if (seen.has(d.next)) return
       seen.add(d.next)
-      const terminals = d.loopLabel ? [] : reachFrom(lid, stationId, d.next).terminals
+      const terminals = d.loopLabel ? [] : endsToward(lid, stationId, d.next)
       out.push({ key: `${lid}>${d.next}`, line: lid, station: stationId, terminal: terminals[0] ?? null, terminals, ...d })
     }
     line.paths.forEach((p, pi) => {
@@ -267,18 +353,22 @@ export function directionLabel(d: Direction): string {
   return `${nameOnLine(getStation(d.next), d.line)} 방면`
 }
 
-/** 종착역 이름 목록 -> '인천·신창·서동탄행 등' */
-export function terminalsText(ids: string[], lineId: string, max = 3): string {
+/** 종착역 이름 목록 -> '인천·신창·서동탄행 등' (suffix '방면'이면 '인천·신창·서동탄 방면') */
+export function terminalsText(ids: string[], lineId: string, max = 3, suffix: '행' | ' 방면' = '행'): string {
   if (!ids.length) return ''
   const names = ids.slice(0, max).map((id) => nameOnLine(getStation(id), lineId))
-  return `${names.join('·')}행${ids.length > max ? ' 등' : ''}`
+  return `${names.join('·')}${suffix}${ids.length > max ? ' 등' : ''}`
 }
 
+/** 방향 아래 작은 글씨: 이 방향 열차가 향하는 종점 쪽 ('소요산 방면', '인천·신창·서동탄 방면').
+ *  열차마다 행선지는 다르므로 '…행'이라고 하지 않는다 (실제 행선지는 실시간 정보에서) */
 export function terminalLabel(d: Direction): string {
   if (d.loopLabel) return d.loopLabel
   return terminalsText(
     d.terminals.filter((t) => t !== d.station),
     d.line,
+    3,
+    ' 방면',
   )
 }
 

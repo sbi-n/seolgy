@@ -1,6 +1,6 @@
 import { getLine, getStation, network } from '../data/network'
-import { headwayAt, minutesOfDay } from './arrivals'
-import { canContinue, directionsAt, lineNeighbors, rideMinutes, type Direction } from './topology'
+import { edgeFrequency, legFrequency, minutesOfDay, pickHeadway } from './arrivals'
+import { canContinue, directionsAt, lineNeighbors, rideMinutes, segmentOf, serviceRange, type Direction } from './topology'
 import { exactTransferMinutes, transferMinutes } from './stationLayout'
 
 // 탐색 상태: `${역}|${노선}|${직전 역}`. 직전 역이 ''이면 승강장에서 기다리는 중(아직 안 탐)
@@ -104,11 +104,18 @@ class MinHeap<T> {
 // 경로 선택용 가중치(표시 시간에는 포함하지 않음): 비슷한 시간이면 환승이 적은 경로를 고른다
 const TRANSFER_PENALTY = { time: 4, transfer: 45 } as const
 
-export function findRoute(from: string, to: string, pref: RoutePref, now = new Date()): Route | null {
+export interface RouteOptions {
+  /** KTX·SRT 포함 (예매·별도 요금이 필요해 기본은 제외) */
+  highspeed?: boolean
+}
+
+export function findRoute(from: string, to: string, pref: RoutePref, now = new Date(), opts: RouteOptions = {}): Route | null {
   if (from === to) return null
   const t0 = minutesOfDay(now)
-  const wait = (lineId: string) => headwayAt(getLine(lineId), t0) / 2
+  const usable = (lineId: string) => opts.highspeed || getLine(lineId).kind !== 'highspeed'
+  // 상태: `${역}|${노선}|${직전 역}|${셔틀}` - 셔틀은 그 노선 segments 중 runsTo 구간 번호 (''이면 일반 열차)
   type Step = { from: State; kind: 'ride' | 'transfer' | 'walk' | 'same' | 'start'; minutes: number }
+  const key = (s: string, l: string, p: string, svc: string) => `${st(s, l, p)}|${svc}`
   const dist = new Map<State, number>()
   const prev = new Map<State, Step>()
   const heap = new MinHeap<State>()
@@ -121,43 +128,64 @@ export function findRoute(from: string, to: string, pref: RoutePref, now = new D
     }
   }
   for (const p of getStation(from).platforms) {
-    const k = st(from, p.line, '')
+    if (!usable(p.line)) continue
+    const k = key(from, p.line, '', '')
     if (dist.has(k)) continue
-    const c = wait(p.line)
-    dist.set(k, c)
+    dist.set(k, 0)
     prev.set(k, { from: '', kind: 'start', minutes: 0 })
-    heap.push(c, k)
+    heap.push(0, k)
   }
   const penalty = TRANSFER_PENALTY[pref]
+  const freq = (lid: string, a: string, b: string) => edgeFrequency(lid, a, b, t0).minutes
   let goal: State | null = null
   while (heap.size) {
     const { k: d, v: u } = heap.pop()!
     if (d > (dist.get(u) ?? Infinity)) continue
-    const [sid, lid, pv] = u.split('|')
+    const [sid, lid, pv, svc] = u.split('|')
     // 타고 들어왔거나, 가까운 역에서 걸어서 도착
     if (sid === to && (pv || prev.get(u)?.kind === 'walk')) {
       goal = u
       break
     }
     const line = getLine(lid)
-    // 타고 가기 (갈림목 규칙을 지키는 쪽으로만)
+    const shuttles = line.segments ?? []
+    const isShuttleEdge = (a: string, b: string) => !!segmentOf(line, a, b)?.runsTo
+    // 타고 가기 (갈림목 규칙을 지키는 쪽으로만). 대기 시간은 열차를 탈 때 더한다
     for (const n of lineNeighbors(lid, sid)) {
       if (pv && !canContinue(lid, pv, sid, n)) continue
       const m = rideMinutes(line, sid, n)
-      relax(u, d, st(n, lid, sid), m, 'ride', m)
+      if (!pv) {
+        // 승강장에서 탄다: 일반 열차, 또는 이 역이 셔틀 범위 안이면 셔틀
+        if (!isShuttleEdge(sid, n)) relax(u, d, key(n, lid, sid, ''), m + freq(lid, sid, n) / 2, 'ride', m)
+        shuttles.forEach((g, gi) => {
+          if (!g.runsTo || !g.headway) return
+          const range = serviceRange(lid, g)
+          if (range.has(sid) && range.has(n)) relax(u, d, key(n, lid, sid, String(gi)), m + pickHeadway(g.headway, t0) / 2, 'ride', m)
+        })
+      } else if (svc === '') {
+        // 일반 열차는 셔틀 구간에 못 들어간다. 더 드문 구간으로 들어가면 그만큼 더 기다린 셈
+        if (isShuttleEdge(sid, n)) continue
+        const extra = Math.max(0, freq(lid, sid, n) - freq(lid, pv, sid)) / 2
+        // 셔틀로 갈아탈 거라면 일찍 갈아타는 쪽을 고르도록 일반 열차 구간에 아주 작은 값을 더한다
+        relax(u, d, key(n, lid, sid, ''), m + extra + 0.01, 'ride', m)
+      } else {
+        // 셔틀은 자기 범위 안에서만
+        const g = shuttles[Number(svc)]
+        if (!serviceRange(lid, g).has(n)) continue
+        relax(u, d, key(n, lid, sid, svc), m, 'ride', m)
+      }
     }
     // 다른 노선으로 환승
     for (const q of new Set(getStation(sid).platforms.map((p) => p.line))) {
-      if (q === lid) continue
+      if (q === lid || !usable(q)) continue
       const m = transferMinutes(sid, lid, q)
-      relax(u, d, st(sid, q, ''), m + wait(q) + penalty, 'transfer', m)
+      relax(u, d, key(sid, q, '', ''), m + penalty, 'transfer', m)
     }
-    // 같은 노선 다른 열차로 (갈림목에서 다른 방향·지선으로)
-    if (pv) relax(u, d, st(sid, lid, ''), SAME_LINE_TRANSFER + wait(lid) + penalty, 'same', SAME_LINE_TRANSFER)
+    // 같은 노선 다른 열차로 (갈림목에서 다른 방향·지선으로, 셔틀로)
+    if (pv) relax(u, d, key(sid, lid, '', ''), SAME_LINE_TRANSFER + penalty, 'same', SAME_LINE_TRANSFER)
     // 가까운 역으로 걸어가기
     for (const [b, min] of walkLinks().get(sid) ?? []) {
-      // 도착역으로 걸어가면 더 탈 열차가 없으므로 대기 시간을 더하지 않는다
-      for (const q of new Set(getStation(b).platforms.map((p) => p.line))) relax(u, d, st(b, q, ''), min + (b === to ? 0 : wait(q)) + penalty, 'walk', min)
+      for (const q of new Set(getStation(b).platforms.map((p) => p.line))) if (usable(q)) relax(u, d, key(b, q, '', ''), min + penalty, 'walk', min)
     }
   }
   if (!goal) return null
@@ -170,11 +198,13 @@ export function findRoute(from: string, to: string, pref: RoutePref, now = new D
     k = step.from
   }
   // 구간과 그 앞의 환승을 차례로 모은다. 타지 않은 구간(출발역에서 바로 걷기 등)은 버리고, 그 앞 환승은 다음 구간으로 넘긴다
+  const wait = (lid: string, stations: string[]) => legFrequency(lid, stations, now).minutes / 2
   const cleanLegs: Leg[] = []
   let cur: Leg | null = null
   let pending: Transfer | null = null
   const close = () => {
     if (cur && cur.stations.length > 1) {
+      cur.waitMinutes = wait(cur.line, cur.stations)
       cur.direction = directionsAt(cur.stations[0], cur.line).find((d) => d.next === cur!.stations[1]) ?? null
       cleanLegs.push(cur)
     }
@@ -183,7 +213,7 @@ export function findRoute(from: string, to: string, pref: RoutePref, now = new D
     const { node, step } = chain[i]
     const [sid, lid] = node.split('|')
     if (step.kind === 'start') {
-      cur = { line: lid, stations: [sid], rideMinutes: 0, direction: null, waitMinutes: wait(lid), before: null }
+      cur = { line: lid, stations: [sid], rideMinutes: 0, direction: null, waitMinutes: 0, before: null }
       continue
     }
     if (step.kind === 'ride') {
@@ -197,7 +227,7 @@ export function findRoute(from: string, to: string, pref: RoutePref, now = new D
       const [psid, plid] = chain[i - 1].node.split('|')
       close()
       pending = { station: psid, toStation: sid, fromLine: plid, toLine: lid, walkMinutes: step.minutes, kind: step.kind }
-      cur = { line: lid, stations: [sid], rideMinutes: 0, direction: null, waitMinutes: wait(lid), before: null }
+      cur = { line: lid, stations: [sid], rideMinutes: 0, direction: null, waitMinutes: 0, before: null }
     }
   }
   close()

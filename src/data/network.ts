@@ -62,6 +62,22 @@ export interface Line {
   loop?: boolean
   paths: string[][]
   oneWayPaths?: string[][]
+  /** 운행 계통 보정 (지선·말단 구간 배차, 셔틀 구간, 주요 종착역) */
+  segments?: LineSegment[]
+}
+
+export interface LineSegment {
+  /** 구간에 속한 역 id (이 역들끼리 잇는 선로가 대상) */
+  stations: string[]
+  /** 이 구간 배차 [출퇴근, 평시](분) */
+  headway?: [number, number]
+  /** 하루 몇 회뿐인 구간의 안내 문구 */
+  rare?: string
+  /** 이 구간 열차가 오가는 반대쪽 끝 역 (그 너머로는 직통하지 않음) */
+  runsTo?: string
+  /** 노선 끝이 이 구간 안에 있을 때 구간 밖에서 보여 줄 주요 종착역 */
+  main?: string
+  speed?: number
 }
 
 interface NetworkData {
