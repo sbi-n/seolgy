@@ -6,17 +6,24 @@ import { matchRealtime, type RealtimeItem } from '../lib/realtime'
 import { directionLabel, directionsAt, terminalLabel, type Direction } from '../lib/topology'
 import { Icon, LineBadge } from './ui'
 
-/** 방향 하나의 다음 열차 2대 (실시간 키가 있으면 실시간 우선) */
+/** 실시간 열차 위치 문구: 남은 시간을 모르면 '[10]번째 전역 (회기)' -> '10번째 전역 (회기)' */
+function realtimeWhen(r: RealtimeItem, now: Date): string {
+  const secs = r.seconds != null ? Math.max(0, r.seconds - (now.getTime() - r.receivedAt) / 1000) : null
+  if (secs != null) return secs < 45 ? '곧 도착' : `${Math.round(secs / 60)}분 후`
+  return r.message.replace(/\[(\d+)\]/, '$1')
+}
+
+/** 방향 하나의 다음 열차들 (실시간 키가 있으면 실시간 우선).
+ *  갈림목을 앞둔 방향(행선지가 여러 개)은 행선지가 섞여 오므로 실시간 열차를 4대까지 보여 준다 */
 export function ArrivalCell({ dir, now, realtime }: { dir: Direction; now: Date; realtime: RealtimeItem[] | null }) {
   const rt = realtime ? matchRealtime(realtime, dir) : []
   if (rt.length) {
     return (
       <span className="arr">
-        {rt.slice(0, 2).map((r, i) => {
-          const secs = r.seconds != null ? Math.max(0, r.seconds - (now.getTime() - r.receivedAt) / 1000) : null
+        {rt.slice(0, dir.terminals.length > 1 ? 4 : 2).map((r, i) => {
           return (
             <span key={i} className={i === 0 ? 'arr-1' : 'arr-2'}>
-              {secs != null ? (secs < 45 ? '곧 도착' : `${Math.round(secs / 60)}분 후`) : r.message}
+              {realtimeWhen(r, now)}
               {/* 갈림목이 있는 방향이면 행선지로 어느 열차인지 구분한다 */}
               {r.terminalName && (
                 <small className="arr-term">

@@ -1111,6 +1111,13 @@ textarea {
   font-size: 14.5px;
 }
 
+.dir-name small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 1px;
+}
+
 .disclaimer {
   display: flex;
   gap: 6px;

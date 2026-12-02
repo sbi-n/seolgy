@@ -3,7 +3,7 @@
 // - 로컬 개발: VITE_SEOUL_API_KEY 를 .env.local 에 넣으면 dev 서버 프록시(/seoul-api)로 직접 조회
 //   (이 값은 빌드에 그대로 들어가므로 배포 빌드에는 쓰지 말 것)
 import { getStation, nameOnLine } from '../data/network'
-import type { Direction } from './topology'
+import { goesToward, normStationName, type Direction } from './topology'
 
 const PROXY = (import.meta.env.VITE_REALTIME_URL as string | undefined)?.replace(/\/+$/, '')
 const KEY = import.meta.env.VITE_SEOUL_API_KEY as string | undefined
@@ -21,6 +21,8 @@ export interface RealtimeItem {
   terminalName: string
   /** 급행·ITX 등 (일반 열차면 빈 문자열) */
   kind: string
+  /** 몇 번째 전역에 있는지 (0 = 이 역 도착·출발, 모르면 null) */
+  away: number | null
   seconds: number | null
   message: string
   receivedAt: number
@@ -28,6 +30,7 @@ export interface RealtimeItem {
 
 interface RawItem {
   subwayId: string
+  ordkey?: string
   trainLineNm: string
   bstatnNm: string
   barvlDt: string
@@ -65,12 +68,15 @@ export function parseArrivals(json: { realtimeArrivalList?: RawItem[] }): Realti
       .replace(/방면$/, '')
       .trim()
     const secs = parseInt(r.barvlDt, 10)
+    // ordkey: 상하행(1) + 순번(1) + 몇 번째 전역(3) + 종착역 + 급행 여부. 예: '11004인천0'
+    const awayM = r.ordkey?.match(/^\d\d(\d{3})/)
     return [
       {
         line,
         towardName: toward,
         terminalName: r.bstatnNm,
         kind,
+        away: awayM ? Number(awayM[1]) : null,
         seconds: Number.isFinite(secs) && secs > 0 ? secs : null,
         message: r.arvlMsg2,
         receivedAt: Date.parse(r.recptnDt.replace(' ', 'T')) || Date.now(),
@@ -79,7 +85,13 @@ export function parseArrivals(json: { realtimeArrivalList?: RawItem[] }): Realti
   })
 }
 
+/** 이 방향으로 이 역에 오는 열차들 (가까운 순).
+ *  - 방면 이름은 '서울'/'서울역'처럼 표기가 달라도 같은 역으로 본다
+ *  - 종착역이 이 역에서 그 방향으로 갈 수 없는 곳이면 뺀다 (예: 서울역 남영 방면 목록에 끼어 오는 광운대행) */
 export function matchRealtime(items: RealtimeItem[], dir: Direction): RealtimeItem[] {
-  const nextName = nameOnLine(getStation(dir.next), dir.line)
-  return items.filter((it) => it.line === dir.line && it.towardName.replace(/\(.*\)/, '') === nextName)
+  const nextName = normStationName(nameOnLine(getStation(dir.next), dir.line))
+  return items
+    .filter((it) => it.line === dir.line && normStationName(it.towardName) === nextName)
+    .filter((it) => goesToward(dir.line, dir.station, dir.next, it.terminalName) !== false)
+    .sort((a, b) => (a.away ?? 999) - (b.away ?? 999) || (a.seconds ?? 1e9) - (b.seconds ?? 1e9))
 }

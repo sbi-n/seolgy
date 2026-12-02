@@ -4,6 +4,7 @@ import { boardingPath, exitPath, getLayout, transferPath, type StepIcon } from '
 import StationScene from './StationScene'
 import { useNow, useRealtime } from '../lib/hooks'
 import type { RealtimeItem } from '../lib/realtime'
+import { terminalLabel } from '../lib/topology'
 import { ArrivalCell } from './StationPanel'
 import { Icon, LineBadge, Sheet, type IconName } from './ui'
 
@@ -83,7 +84,10 @@ function DirPicker({ title, dirs, value, onChange, now, realtime }: { title: str
           <li key={d.dir.key}>
             <button className={`dir-row${value === d.dir.key ? ' on' : ''}`} onClick={() => onChange(d.dir.key)}>
               <LineBadge id={d.dir.line} size="sm" />
-              <span className="dir-name">{d.label}</span>
+              <span className="dir-name">
+                {d.label}
+                {terminalLabel(d.dir) && <small>{terminalLabel(d.dir)}</small>}
+              </span>
               <ArrivalCell dir={d.dir} now={now} realtime={realtime} />
             </button>
           </li>

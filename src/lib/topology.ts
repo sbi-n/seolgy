@@ -204,17 +204,15 @@ export function legService(lineId: string, legStations: string[]): LegService | 
   return { ok: cur, avoid: first.filter((t) => !cur.includes(t)), splits }
 }
 
-/** 실시간 정보의 열차 종착역 이름이 이 구간을 끝까지 가는 열차인지 (모르면 null) */
-export function servesLeg(lineId: string, legStations: string[], terminalName: string): boolean | null {
-  const name = terminalName.replace(/\(.*\)/, '').replace(/역$/, '').trim()
-  const n = legStations.length
-  if (n < 2) return null
-  const last = legStations[n - 1]
-  const { stations } = reachFrom(lineId, legStations[n - 2], last)
-  const cand = [last, ...stations]
-  if (cand.some((id) => nameOnLine(getStation(id), lineId) === name || getStation(id).name === name)) return true
-  const all = [...lineNet(getLine(lineId)).nb.keys()]
-  return all.some((id) => nameOnLine(getStation(id), lineId) === name || getStation(id).name === name) ? false : null
+/** 역 이름 비교용: 괄호 설명과 끝의 '역'을 뗀다 (API는 '서울', 노선 데이터는 '서울역') */
+export const normStationName = (s: string) => s.replace(/\(.*?\)/g, '').replace(/역$/, '').trim()
+
+/** p -> s 로 달리는 이 노선 열차가 이름이 terminalName 인 종착역으로 가는 열차일 수 있는지. 그런 역을 모르면 null */
+export function goesToward(lineId: string, p: string, s: string, terminalName: string): boolean | null {
+  const name = normStationName(terminalName)
+  const match = (id: string) => normStationName(nameOnLine(getStation(id), lineId)) === name || normStationName(getStation(id).name) === name
+  if ([...reachFrom(lineId, p, s).stations].some(match)) return true
+  return [...lineNet(getLine(lineId)).nb.keys()].some(match) ? false : null
 }
 
 const dirCache = new Map<string, Direction[]>()
