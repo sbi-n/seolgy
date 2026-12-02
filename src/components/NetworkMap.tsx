@@ -415,12 +415,13 @@ function planFly(req: FlyRequest, camera: THREE.Camera, controls: unknown, vis: 
   const maxZ = Math.max(...pts.map((p) => p[1]))
   const toT = new THREE.Vector3((minX + maxX) / 2, 0, (minZ + maxZ) / 2)
   const cam = camera as THREE.PerspectiveCamera
-  const R = Math.hypot(maxX - minX, maxZ - minZ) / 2 + 0.8
+  const radius = Math.hypot(maxX - minX, maxZ - minZ) / 2
+  const R = radius + Math.min(0.8, radius / 2)
   const vHalf = THREE.MathUtils.degToRad(cam.fov / 2)
   const hHalf = Math.atan(Math.tan(vHalf) * cam.aspect)
   const offset = camera.position.clone().sub(ctrl.target)
   const len = offset.length()
-  const want = pts.length > 1 ? THREE.MathUtils.clamp(R / Math.sin(Math.min(vHalf * vis, hHalf)), 5, 320) : Math.min(len, 14)
+  const want = pts.length > 1 ? THREE.MathUtils.clamp(R / Math.sin(Math.min(vHalf * vis, hHalf)), 1.2, 320) : Math.min(len, 14)
   offset.setLength(want)
   return { fromT: ctrl.target.clone(), toT, fromP: camera.position.clone(), toP: toT.clone().add(offset), t: 0 }
 }
@@ -472,17 +473,36 @@ function ViewOffset({ insets }: { insets: Insets }) {
 }
 
 function RouteOverlay({ route }: { route: Route }) {
+  const point = (id: string): [number, number, number] => {
+    const [x, z] = pos.get(id)!
+    return [x, 0.02, z]
+  }
+  const walks = route.legs.flatMap((l) => (l.before?.kind === 'walk' ? [l.before] : []))
+  if (route.finalWalk) walks.push(route.finalWalk)
+  // 같은 좌표의 테두리와 색 선은 깊이 검사 없이 지도 위에 순서대로 그린다.
   return (
     <>
+      {walks.map((walk) => (
+        <Line
+          key={walk.station}
+          points={[point(walk.station), point(walk.toStation)]}
+          color="#555555"
+          lineWidth={4}
+          dashed
+          dashSize={0.018}
+          gapSize={0.012}
+          depthTest={false}
+          depthWrite={false}
+          transparent
+          renderOrder={5}
+        />
+      ))}
       {route.legs.map((leg, i) => {
-        const pts = leg.stations.map((id) => {
-          const [x, z] = pos.get(id)!
-          return [x, 0.02, z] as [number, number, number]
-        })
+        const pts = leg.stations.map(point)
         return (
           <group key={i}>
-            <Line points={pts} color="#ffffff" lineWidth={11} renderOrder={5} />
-            <Line points={pts} color={getLine(leg.line).color} lineWidth={7} renderOrder={6} />
+            <Line points={pts} color="#ffffff" lineWidth={11} depthTest={false} depthWrite={false} transparent renderOrder={5} />
+            <Line points={pts} color={getLine(leg.line).color} lineWidth={7} depthTest={false} depthWrite={false} transparent renderOrder={6} />
           </group>
         )
       })}
@@ -493,19 +513,18 @@ function RouteOverlay({ route }: { route: Route }) {
 export default function NetworkMap({ selected, route, highlightLine, fly, insets, onSelect }: Props) {
   const labelRef = useRef<HTMLCanvasElement>(null)
   const labelBoxes = useRef<LabelBox[]>([])
-  const routeSet = useMemo(() => (route ? new Set(route.legs.flatMap((l) => l.stations)) : null), [route])
+  const fit = useMemo<FlyRequest | null>(() => {
+    if (!route) return null
+    const ids = [route.from, ...route.legs.flatMap((l) => l.stations), route.to]
+    return { ids, nonce: hashKey(ids.join('|')) }
+  }, [route])
+  const routeSet = useMemo(() => (fit ? new Set(fit.ids) : null), [fit])
   const lineSet = useMemo(() => {
     if (!highlightLine) return null
     const l = getLine(highlightLine)
     return new Set([...l.paths.flat(), ...(l.oneWayPaths ?? []).flat()])
   }, [highlightLine])
   const focusSet = routeSet ?? lineSet
-  const routeKey = route ? `${route.from}>${route.to}:${route.legs.map((l) => l.line + l.stations.length).join(',')}` : ''
-  const fit = useMemo<FlyRequest | null>(
-    () => (route ? { ids: route.legs.flatMap((l) => l.stations), nonce: hashKey(routeKey) } : null),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [routeKey],
-  )
   const forced = useMemo(() => new Set([selected, route?.from, route?.to].filter((x): x is string => !!x)), [selected, route])
   const order = useMemo(() => {
     const score = (s: Station) =>

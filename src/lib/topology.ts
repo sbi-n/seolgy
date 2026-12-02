@@ -62,7 +62,7 @@ export function serviceRange(lineId: string, g: LineSegment): Set<string> {
     const prev = new Map<string, string | null>([[g.runsTo, null]])
     const q = [g.runsTo]
     let hitId: string | null = null
-    while (q.length && !hitId) {
+    while (q.length) {
       const a = q.shift()!
       if (g.stations.includes(a)) {
         hitId = a
@@ -331,10 +331,8 @@ export function reachFrom(lineId: string, p: string, s: string): { stations: Set
 export interface LegService {
   /** 타도 되는 열차의 종착역 (노선 끝 기준) */
   ok: string[]
-  /** 같은 방향이지만 도중에 다른 곳으로 갈라지는 열차의 종착역 */
-  avoid: string[]
-  /** 그 열차들이 갈라지는 역 */
-  splits: string[]
+  /** 갈림역과 그곳에서 다른 방향으로 가는 열차의 종착역 */
+  splits: { station: string; terminals: string[] }[]
 }
 
 export function legService(lineId: string, legStations: string[]): LegService | null {
@@ -344,15 +342,19 @@ export function legService(lineId: string, legStations: string[]): LegService | 
   if (!first.length) return null // 순환선
   // 셔틀 구간에서 출발: 그 셔틀만 탄다
   const shuttle = shuttleSegments(lineId).find((g) => first.length === 1 && first[0] === g.runsTo && g.stations.includes(legStations[0]))
-  if (shuttle) return { ok: first, avoid: [], splits: [] }
+  if (shuttle) return { ok: first, splits: [] }
   let cur = first
-  const splits: string[] = []
+  const splits: LegService['splits'] = []
   for (let i = 1; i < legStations.length - 1; i++) {
-    const f = endsToward(lineId, legStations[i], legStations[i + 1], dest)
-    if (f.length < cur.length) splits.push(legStations[i])
-    cur = f
+    const station = legStations[i]
+    const onward = endsToward(lineId, station, legStations[i + 1], dest)
+    const leaving = cur.filter((t) => !onward.includes(t))
+    if (leaving.length) {
+      splits.push({ station, terminals: leaving })
+      cur = cur.filter((t) => onward.includes(t))
+    }
   }
-  return { ok: cur, avoid: first.filter((t) => !cur.includes(t)), splits }
+  return { ok: cur, splits }
 }
 
 /** 역 이름 비교용: 괄호 설명과 끝의 '역'을 뗀다 (API는 '서울', 노선 데이터는 '서울역') */

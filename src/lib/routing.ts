@@ -1,5 +1,5 @@
 import { getLine, getStation, network } from '../data/network'
-import { edgeFrequency, legFrequency, minutesOfDay, pickHeadway } from './arrivals'
+import { edgeFrequency, legFrequency, minutesOfDay, pickHeadway, serviceState } from './arrivals'
 import { canContinue, directionsAt, lineNeighbors, rideMinutes, segmentOf, serviceRange, type Direction } from './topology'
 import { exactTransferMinutes, transferMinutes } from './stationLayout'
 
@@ -49,7 +49,7 @@ export interface Route {
   from: string
   to: string
   legs: Leg[]
-  /** 구간 사이 환승·도보 (출발 도보 포함, 도착 도보 제외) */
+  /** 탑승 구간 사이의 환승 (역 사이 도보 환승 포함) */
   transfers: Transfer[]
   /** 마지막에 내린 역에서 도착역까지 걸어가기 */
   finalWalk: Transfer | null
@@ -59,26 +59,29 @@ export interface Route {
   walkMinutes: number
   stops: number
   departAt: Date
-  arriveAt: Date
+  arriveAt: Date | null
 }
 
+type Cost = { transfers: number; minutes: number }
+const compareCost = (a: Cost, b: Cost) => a.transfers - b.transfers || a.minutes - b.minutes
+
 class MinHeap<T> {
-  private a: { k: number; v: T }[] = []
+  private a: { k: Cost; v: T }[] = []
   get size() {
     return this.a.length
   }
-  push(k: number, v: T) {
+  push(k: Cost, v: T) {
     const a = this.a
     a.push({ k, v })
     let i = a.length - 1
     while (i > 0) {
       const p = (i - 1) >> 1
-      if (a[p].k <= a[i].k) break
+      if (compareCost(a[p].k, a[i].k) <= 0) break
       ;[a[p], a[i]] = [a[i], a[p]]
       i = p
     }
   }
-  pop(): { k: number; v: T } | undefined {
+  pop(): { k: Cost; v: T } | undefined {
     const a = this.a
     if (!a.length) return undefined
     const top = a[0]
@@ -90,8 +93,8 @@ class MinHeap<T> {
         const l = i * 2 + 1
         const r = l + 1
         let m = i
-        if (l < a.length && a[l].k < a[m].k) m = l
-        if (r < a.length && a[r].k < a[m].k) m = r
+        if (l < a.length && compareCost(a[l].k, a[m].k) < 0) m = l
+        if (r < a.length && compareCost(a[r].k, a[m].k) < 0) m = r
         if (m === i) break
         ;[a[m], a[i]] = [a[i], a[m]]
         i = m
@@ -101,8 +104,8 @@ class MinHeap<T> {
   }
 }
 
-// 경로 선택용 가중치(표시 시간에는 포함하지 않음): 비슷한 시간이면 환승이 적은 경로를 고른다
-const TRANSFER_PENALTY = { time: 4, transfer: 45 } as const
+// 최소 시간에서는 비슷한 시간이면 환승이 적은 경로를 고른다 (표시 시간에는 포함하지 않음)
+const TRANSFER_PENALTY = 4
 
 export interface RouteOptions {
   /** KTX·SRT 포함 (예매·별도 요금이 필요해 기본은 제외) */
@@ -116,37 +119,47 @@ export function findRoute(from: string, to: string, pref: RoutePref, now = new D
   // 상태: `${역}|${노선}|${직전 역}|${셔틀}` - 셔틀은 그 노선 segments 중 runsTo 구간 번호 (''이면 일반 열차)
   type Step = { from: State; kind: 'ride' | 'transfer' | 'walk' | 'same' | 'start'; minutes: number }
   const key = (s: string, l: string, p: string, svc: string) => `${st(s, l, p)}|${svc}`
-  const dist = new Map<State, number>()
+  const dist = new Map<State, Cost>()
   const prev = new Map<State, Step>()
   const heap = new MinHeap<State>()
-  const relax = (u: State, d: number, v: State, cost: number, kind: Step['kind'], minutes: number) => {
-    const nd = d + cost
-    if (nd < (dist.get(v) ?? Infinity)) {
+  const relax = (u: State, d: Cost, v: State, cost: number, kind: Step['kind'], minutes: number, transfer = false) => {
+    const nd = {
+      transfers: d.transfers + (transfer && pref === 'transfer' ? 1 : 0),
+      minutes: d.minutes + cost + (transfer && pref === 'time' ? TRANSFER_PENALTY : 0),
+    }
+    const best = dist.get(v)
+    if (!best || compareCost(nd, best) < 0) {
       dist.set(v, nd)
       prev.set(v, { from: u, kind, minutes })
       heap.push(nd, v)
     }
   }
+  const start = { transfers: 0, minutes: 0 }
   for (const p of getStation(from).platforms) {
-    if (!usable(p.line)) continue
     const k = key(from, p.line, '', '')
     if (dist.has(k)) continue
-    dist.set(k, 0)
+    dist.set(k, start)
     prev.set(k, { from: '', kind: 'start', minutes: 0 })
-    heap.push(0, k)
+    heap.push(start, k)
   }
-  const penalty = TRANSFER_PENALTY[pref]
   const freq = (lid: string, a: string, b: string) => edgeFrequency(lid, a, b, t0).minutes
   let goal: State | null = null
   while (heap.size) {
     const { k: d, v: u } = heap.pop()!
-    if (d > (dist.get(u) ?? Infinity)) continue
+    if (d !== dist.get(u)) continue
     const [sid, lid, pv, svc] = u.split('|')
     // 타고 들어왔거나, 가까운 역에서 걸어서 도착
     if (sid === to && (pv || prev.get(u)?.kind === 'walk')) {
       goal = u
       break
     }
+    // 출발·도착역의 도보는 해당 역에서 탈 수 있는 열차나 환승 횟수와 무관하다.
+    for (const [b, min] of walkLinks().get(sid) ?? []) {
+      for (const q of new Set(getStation(b).platforms.map((p) => p.line))) {
+        if (usable(q) || b === to) relax(u, d, key(b, q, '', ''), min, 'walk', min, sid !== from && b !== to)
+      }
+    }
+    if (!usable(lid)) continue
     const line = getLine(lid)
     const shuttles = line.segments ?? []
     const isShuttleEdge = (a: string, b: string) => !!segmentOf(line, a, b)?.runsTo
@@ -175,18 +188,15 @@ export function findRoute(from: string, to: string, pref: RoutePref, now = new D
         relax(u, d, key(n, lid, sid, svc), m, 'ride', m)
       }
     }
+    if (!pv) continue
     // 다른 노선으로 환승
     for (const q of new Set(getStation(sid).platforms.map((p) => p.line))) {
       if (q === lid || !usable(q)) continue
       const m = transferMinutes(sid, lid, q)
-      relax(u, d, key(sid, q, '', ''), m + penalty, 'transfer', m)
+      relax(u, d, key(sid, q, '', ''), m, 'transfer', m, true)
     }
     // 같은 노선 다른 열차로 (갈림목에서 다른 방향·지선으로, 셔틀로)
-    if (pv) relax(u, d, key(sid, lid, '', ''), SAME_LINE_TRANSFER + penalty, 'same', SAME_LINE_TRANSFER)
-    // 가까운 역으로 걸어가기
-    for (const [b, min] of walkLinks().get(sid) ?? []) {
-      for (const q of new Set(getStation(b).platforms.map((p) => p.line))) if (usable(q)) relax(u, d, key(b, q, '', ''), min + penalty, 'walk', min)
-    }
+    relax(u, d, key(sid, lid, '', ''), SAME_LINE_TRANSFER, 'same', SAME_LINE_TRANSFER, true)
   }
   if (!goal) return null
 
@@ -232,7 +242,7 @@ export function findRoute(from: string, to: string, pref: RoutePref, now = new D
   }
   close()
   const finalWalk = pending && pending.kind === 'walk' ? pending : null
-  const cleanTransfers = cleanLegs.flatMap((l) => (l.before ? [l.before] : []))
+  const cleanTransfers = cleanLegs.slice(1).flatMap((l) => (l.before ? [l.before] : []))
   // 표시용 환승 시간은 실제 환승 경로(역 3D 구조의 길 안내와 같은 값)로 다시 계산
   for (const l of cleanLegs) {
     const t = l.before
@@ -242,7 +252,7 @@ export function findRoute(from: string, to: string, pref: RoutePref, now = new D
   }
   const ride = cleanLegs.reduce((a, l) => a + l.rideMinutes, 0)
   const waitTotal = cleanLegs.reduce((a, l) => a + l.waitMinutes, 0)
-  const walkTotal = cleanTransfers.reduce((a, t) => a + t.walkMinutes, 0) + (finalWalk?.walkMinutes ?? 0)
+  const walkTotal = cleanLegs.reduce((a, l) => a + (l.before?.walkMinutes ?? 0), 0) + (finalWalk?.walkMinutes ?? 0)
   const total = ride + waitTotal + walkTotal
   return {
     from,
@@ -256,6 +266,6 @@ export function findRoute(from: string, to: string, pref: RoutePref, now = new D
     walkMinutes: walkTotal,
     stops: cleanLegs.reduce((a, l) => a + l.stations.length - 1, 0),
     departAt: now,
-    arriveAt: new Date(now.getTime() + total * 60000),
+    arriveAt: cleanLegs.length > 0 && serviceState(now) === 'closed' ? null : new Date(now.getTime() + total * 60000),
   }
 }

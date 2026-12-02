@@ -83,7 +83,7 @@ export default function RoutePanel(p: Props) {
           <div className="summary">
             <div className="summary-time">{fmtMin(route.totalMinutes)}</div>
             <div className="summary-meta">
-              <span>예상 도착 {formatClock(route.arriveAt)}</span>
+              <span>{route.arriveAt ? `예상 도착 ${formatClock(route.arriveAt)}` : '열차 운행 종료 시간대'}</span>
               <span>환승 {route.transfers.length}회</span>
               <span>{route.stops}개 역</span>
             </div>
@@ -93,7 +93,7 @@ export default function RoutePanel(p: Props) {
               ))}
             </div>
             <p className="note">
-              탑승 {fmtMin(route.rideMinutes)} · 대기 {fmtMin(route.waitMinutes)} · 환승 도보 {fmtMin(route.walkMinutes)}
+              탑승 {fmtMin(route.rideMinutes)} · 대기 {fmtMin(route.waitMinutes)} · 도보 {fmtMin(route.walkMinutes)}
             </p>
           </div>
           <ol className="timeline">
@@ -108,7 +108,7 @@ export default function RoutePanel(p: Props) {
               // 갈림목이 없으면 열차마다 행선지가 달라도 다 탈 수 있으므로 '…행' 대신 종점 방면만
               const sv = legService(leg.line, leg.stations)
               const names = (ids: string[]) => ids.map((id) => nameOnLine(getStation(id), leg.line)).join('·')
-              const board = sv ? terminalsText(sv.ok, leg.line, 3, sv.avoid.length ? '행' : ' 방면') : leg.direction ? terminalLabel(leg.direction) : ''
+              const board = sv ? terminalsText(sv.ok, leg.line, 3, sv.splits.length ? '행' : ' 방면') : leg.direction ? terminalLabel(leg.direction) : ''
               return (
                 <li key={i} className="leg" style={{ ['--c' as string]: line.color }}>
                   {tr && (
@@ -144,11 +144,11 @@ export default function RoutePanel(p: Props) {
                         {highspeedLeg ? ' · 예매 필요' : ` · ${formatFrequency(freq)}`}
                         {!highspeedLeg && (freq.sparse || freq.rare) && <em className="sparse">배차 드묾</em>}
                       </div>
-                      {sv && sv.avoid.length > 0 && (
-                        <div className="leg-warn">
-                          {names(sv.avoid)}행은 {names(sv.splits)}에서 다른 곳으로 갈라져요
+                      {sv?.splits.map((split) => (
+                        <div className="leg-warn" key={split.station}>
+                          {names(split.terminals)}행은 {nameOnLine(getStation(split.station), leg.line)}에서 다른 곳으로 갈라져요
                         </div>
-                      )}
+                      ))}
                     </div>
                     {i === 0 && (
                       <button className="link" onClick={() => p.onOpenBoarding(start.id, leg.direction?.key ?? null)}>
